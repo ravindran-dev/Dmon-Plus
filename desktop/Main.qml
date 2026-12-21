@@ -7,10 +7,10 @@ import QtCore as Core
 
 ApplicationWindow {
     id: window
-    width: 710
-    height: 746
-    minimumWidth: 620
-    minimumHeight: 500
+    width: 970
+    height: 784
+    minimumWidth: 660
+    minimumHeight: 510
     visible: true
     flags: Qt.Window | Qt.FramelessWindowHint
     title: "Dmon Plus"
@@ -40,9 +40,14 @@ ApplicationWindow {
         readonly property color accent: colors.accent || systemColors.highlight
         readonly property color onAccent: colors.on_accent || systemColors.highlightedText
         readonly property color danger: colors.error || systemColors.windowText
+        readonly property color hairline: Qt.tint(surface, Qt.alpha(line, 0.58))
+        readonly property color iconSurface: Qt.tint(raised, Qt.alpha(accent, 0.065))
+        readonly property color selectedSurface: Qt.tint(raised, Qt.alpha(accent, 0.09))
+        readonly property color heroSurface: Qt.tint(raised, Qt.alpha(accent, 0.12))
         readonly property font font: Qt.font({family: plus.theme.font || Qt.application.font.family, pixelSize: 13})
-        readonly property int spacing: 11
-        readonly property int radius: 14
+        readonly property int spacing: window.width >= 840 ? 16 : 12
+        readonly property int inset: window.width >= 840 ? 24 : 15
+        readonly property int radius: 18
         readonly property int transitionMs: 145
     }
     palette.window: design.background
@@ -149,6 +154,10 @@ ApplicationWindow {
         loadView()
     }
     function showView(page) {
+        if (view !== page) {
+            const flickable = content.contentItem
+            if (flickable) flickable.contentY = flickable.originY
+        }
         view = page
         loadView()
     }
@@ -257,18 +266,51 @@ ApplicationWindow {
         }
     }
 
+    component StatusBadge: Rectangle {
+        id: badge
+        required property string label
+        required property string glyph
+        property bool emphasized: false
+        implicitWidth: badgeContents.implicitWidth + 16
+        implicitHeight: badgeContents.implicitHeight + 12
+        width: implicitWidth
+        height: implicitHeight
+        radius: height / 2
+        color: emphasized ? design.selectedSurface : design.actionSurface
+        border.width: 1
+        border.color: design.hairline
+
+        Row {
+            id: badgeContents
+            anchors.centerIn: parent
+            spacing: 5
+            DmonIcon {
+                width: 14; height: 14
+                anchors.verticalCenter: parent.verticalCenter
+                ink: badge.emphasized ? design.accent : design.muted
+                glyph: badge.glyph
+            }
+            Label {
+                text: badge.label
+                anchors.verticalCenter: parent.verticalCenter
+                color: badge.emphasized ? design.foreground : design.muted
+                font.pixelSize: 11
+            }
+        }
+    }
+
     header: Rectangle {
         color: design.background
-        height: 71
+        height: 66
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 14
-            anchors.rightMargin: 14
-            spacing: 8
-            Image { source: "qrc:/branding/dmon-plus.svg"; Layout.preferredWidth: 29; Layout.preferredHeight: 29 }
+            anchors.leftMargin: design.inset
+            anchors.rightMargin: design.inset
+            spacing: 11
+            Image { source: "qrc:/branding/dmon-plus.svg"; Layout.preferredWidth: 33; Layout.preferredHeight: 33 }
             ColumnLayout {
                 spacing: 1
-                Label { text: "Dmon Plus"; font.pixelSize: 20; font.bold: true; color: design.foreground }
+                Label { text: "Dmon Plus"; font.pixelSize: 19; font.weight: Font.DemiBold; color: design.foreground }
                 Label { text: "Beyond your desktop."; color: design.muted; font.pixelSize: 11 }
             }
             Item {
@@ -279,51 +321,61 @@ ApplicationWindow {
             }
             RowLayout {
                 spacing: 2
-                DmonButton { design: window.designTokens; text: "Settings"; glyph: "settings"; variant: "icon"; onClicked: window.showView("Settings") }
                 DmonButton { design: window.designTokens; text: "Minimize"; glyph: "minimize"; variant: "icon"; onClicked: window.showMinimized() }
                 DmonButton { design: window.designTokens; text: window.visibility === Window.Maximized ? "Restore" : "Maximize"; glyph: "maximize"; variant: "icon"; onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
                 DmonButton { design: window.designTokens; text: "Close"; glyph: "close"; variant: "icon"; onClicked: window.close() }
             }
         }
-        Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: 12; anchors.rightMargin: 12; height: 1; color: design.line }
+        Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: design.hairline }
     }
 
     footer: RowLayout {
         height: 34
-        DmonIcon { glyph: "lock"; ink: design.accent; Layout.leftMargin: 13; Layout.preferredWidth: 13; Layout.preferredHeight: 13 }
+        DmonIcon { glyph: "lock"; ink: design.muted; Layout.leftMargin: design.inset; Layout.preferredWidth: 13; Layout.preferredHeight: 13 }
         Label { text: "Local connections"; color: design.muted; font.pixelSize: 11 }
         Item { Layout.fillWidth: true }
-        Label { Layout.rightMargin: 13; text: plus.snapshot.name || ""; color: design.muted; font.pixelSize: 11; textFormat: Text.PlainText }
+        Label { Layout.rightMargin: design.inset; text: plus.snapshot.name || ""; color: design.muted; font.pixelSize: 11; textFormat: Text.PlainText }
     }
 
     RowLayout {
         anchors.fill: parent
-        anchors.topMargin: 12
-        anchors.leftMargin: 12
-        anchors.rightMargin: 12
+        anchors.topMargin: design.inset
+        anchors.leftMargin: design.inset
+        anchors.rightMargin: design.inset
         spacing: design.spacing
         Rectangle {
             Layout.fillHeight: true
-            Layout.preferredWidth: window.width > 790 ? 182 : 166
-            radius: design.radius - 2
+            Layout.preferredWidth: window.width >= 840 ? 210 : 170
+            radius: design.radius
             color: design.sidebar
+            border.width: 1
+            border.color: design.hairline
             ScrollView {
                 id: sidebar
                 anchors.fill: parent
-                anchors.margins: 8
+                anchors.margins: 10
                 contentWidth: availableWidth
                 clip: true
                 ColumnLayout {
                     width: sidebar.availableWidth
-                    spacing: 6
-                    Label { text: "YOUR DEVICES"; color: design.muted; font.pixelSize: 11; leftPadding: 2; bottomPadding: 3 }
+                    spacing: 5
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 5
+                        Label { text: "Devices"; Layout.fillWidth: true; color: design.foreground; font.pixelSize: 13; font.weight: Font.DemiBold }
+                        DmonButton {
+                            design: window.designTokens; variant: "icon"; glyph: "plus"; text: "Pair device"
+                            visible: window.devices.length > 0
+                            selected: window.view === "Discover"
+                            onClicked: { window.showView("Discover"); plus.action("discover", "") }
+                        }
+                    }
                     Repeater {
                         model: window.devices
                         delegate: DmonButton {
                             required property var modelData
                             design: window.designTokens
                             Layout.fillWidth: true
-                            implicitHeight: 52
                             variant: "device"
                             selected: window.selectedId === modelData.id && window.view !== "Discover"
                             alignLeft: true
@@ -334,11 +386,20 @@ ApplicationWindow {
                         }
                     }
                     DmonButton {
+                        visible: window.devices.length === 0
                         design: window.designTokens; Layout.fillWidth: true; alignLeft: true; variant: "outline"; glyph: "plus"
                         text: "Pair device"; selected: window.view === "Discover"
                         onClicked: { window.showView("Discover"); plus.action("discover", "") }
                     }
-                    Item { Layout.preferredHeight: 21 }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 10
+                        Layout.bottomMargin: 11
+                        Layout.leftMargin: 5
+                        Layout.rightMargin: 5
+                        implicitHeight: 1
+                        color: design.hairline
+                    }
                     Repeater {
                         model: [{label:"Overview", glyph:"overview"}, {label:"Transfers", glyph:"transfer"},
                             {label:"Messages", glyph:"message"}, {label:"Notifications", glyph:"bell"},
@@ -364,6 +425,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
+            clip: true
             ColumnLayout {
                 width: content.availableWidth
                 spacing: design.spacing
@@ -393,50 +455,72 @@ ApplicationWindow {
                     Accessible.role: Accessible.AlertMessage
                 }
                 Rectangle {
+                    id: deviceSummary
                     visible: window.view === "Overview"
                     Layout.fillWidth: true
-                    implicitHeight: Math.max(181, summary.implicitHeight + 32)
-                    radius: design.radius
-                    color: design.surface
+                    implicitHeight: Math.max(deviceArt.implicitHeight + heroInset * 2, summary.implicitHeight + heroInset * 2)
+                    readonly property int heroInset: width >= 560 ? 25 : 17
+                    radius: design.radius + 2
+                    border.width: 1
+                    border.color: design.hairline
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: design.surface }
+                        GradientStop { position: 0.62; color: design.surface }
+                        GradientStop { position: 1; color: design.heroSurface }
+                    }
                     RowLayout {
-                        id: summary
                         anchors.fill: parent
-                        anchors.margins: 17
-                        spacing: 21
-                        DeviceArtwork {
-                            design: window.designTokens
-                            desktopDevice: !!window.device && !["phone", "tablet"].includes(window.device.type)
-                            connected: !!window.device && window.device.isReachable && window.device.isPaired
-                        }
+                        anchors.margins: deviceSummary.heroInset
+                        spacing: 11
                         ColumnLayout {
+                            id: summary
                             Layout.fillWidth: true
                             spacing: 7
-                            Label { text: window.device?.isPaired ? "TRUSTED DEVICE" : "DEVICE DISCOVERY"; color: design.accent; font.pixelSize: 10 }
-                            Label { Layout.fillWidth: true; text: window.device?.name || "Connect your phone"; textFormat: Text.PlainText; elide: Text.ElideRight; font.bold: true; font.pixelSize: 20 }
                             Label {
                                 Layout.fillWidth: true
-                                text: !window.device ? "Open Dmon Plus on your phone and join the same network." : window.device.isPaired && window.device.isReachable ? "Secure wireless connection" : window.statusOf(window.device)
+                                text: window.device?.name || "Connect your phone"
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.weight: Font.DemiBold
+                                font.pixelSize: deviceSummary.width >= 560 ? 34 : 25
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: !window.device?.isPaired
+                                text: window.device ? window.statusOf(window.device)
+                                    : "Open Dmon Plus on your phone and join the same network."
                                 wrapMode: Text.Wrap
                                 color: design.muted
                             }
-                            RowLayout {
-                                visible: window.device?.battery !== undefined
+                            Flow {
+                                Layout.fillWidth: true
+                                visible: window.device?.isPaired === true
                                 spacing: 6
-                                DmonIcon { glyph: "battery"; ink: design.accent; Layout.preferredWidth: 15; Layout.preferredHeight: 15 }
-                                Label { text: visible && window.device?.battery !== undefined ? window.device.battery + "%" : ""; font.bold: true }
-                                Label { visible: window.device?.charging === true; text: "Charging"; color: design.muted }
+                                StatusBadge {
+                                    glyph: window.device?.isReachable ? "checkCircle" : "phone"
+                                    label: window.device?.isReachable ? "Connected" : "Offline"
+                                    emphasized: window.device?.isReachable === true
+                                }
+                                StatusBadge {
+                                    visible: window.device?.battery !== undefined
+                                    glyph: "battery"
+                                    label: visible ? window.device.battery + "%" + (window.device.charging ? " · Charging" : "") : ""
+                                }
+                                StatusBadge {
+                                    visible: !!window.device?.isReachable && (window.device.activeProviderNames || []).includes("LAN")
+                                    glyph: "network"
+                                    label: "Local network"
+                                }
                             }
-                            RowLayout {
-                                visible: !!window.device?.isReachable && (window.device.activeProviderNames || []).includes("LAN")
-                                spacing: 6
-                                DmonIcon { glyph: "network"; ink: design.muted; Layout.preferredWidth: 13; Layout.preferredHeight: 13 }
-                                Label { text: "Local network"; color: design.foreground; font.pixelSize: 11 }
-                            }
-                            RowLayout {
-                                visible: window.device?.isPaired === true && window.device?.isReachable === true
-                                spacing: 6
-                                DmonIcon { glyph: "lock"; ink: design.accent; Layout.preferredWidth: 12; Layout.preferredHeight: 12 }
-                                Label { text: "Encrypted connection"; color: design.foreground; font.pixelSize: 11 }
+                            DmonButton {
+                                design: window.designTokens
+                                visible: window.device?.isPaired === true
+                                Layout.topMargin: 5
+                                text: "Device permissions"
+                                glyph: "lock"
+                                variant: "outline"
+                                onClicked: window.showView("Settings")
                             }
                             Label {
                                 visible: !!window.device && !!window.device.verificationKey && (window.device.isPairRequested || window.device.isPairRequestedByPeer)
@@ -460,16 +544,29 @@ ApplicationWindow {
                                 DmonButton { design: window.designTokens; visible: window.device?.isPairRequested || window.device?.isPairRequestedByPeer || false; text: "Cancel"; onClicked: window.action("reject") }
                             }
                         }
+                        DeviceArtwork {
+                            id: deviceArt
+                            design: window.designTokens
+                            Layout.preferredWidth: deviceSummary.width >= 560 ? 188 : 105
+                            desktopDevice: !!window.device && !["phone", "tablet"].includes(window.device.type)
+                            connected: window.device?.isReachable === true && window.device?.isPaired === true
+                        }
                     }
                 }
 
-                Label { visible: window.view === "Overview" && window.device?.isPaired === true; text: "Quick actions"; font.pixelSize: 13; bottomPadding: 1 }
+                Label {
+                    visible: window.view === "Overview" && window.device?.isPaired === true
+                    text: "Quick actions"
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
+                    Layout.topMargin: 3
+                }
                 GridLayout {
                     visible: window.view === "Overview" && window.device?.isPaired === true
                     Layout.fillWidth: true
-                    columns: 3
-                    rowSpacing: 7
-                    columnSpacing: 8
+                    columns: width >= 560 ? 3 : 2
+                    rowSpacing: 9
+                    columnSpacing: 9
                     Repeater {
                         model: [
                             {name:"Send files", glyph:"send", plugin:"share", verb:"files"},
@@ -488,10 +585,16 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             variant: "tile"
-                            enabled: !modelData.plugin || window.enabled(modelData.plugin)
+                            enabled: !modelData.plugin || (window.ready && window.supported(modelData.plugin))
+                            needsPermission: enabled && !!modelData.plugin && !window.enabled(modelData.plugin)
+                            detail: needsPermission ? "Enable in Settings" : ""
                             glyph: modelData.glyph
                             text: modelData.name
                             onClicked: {
+                                if (needsPermission) {
+                                    window.showView("Settings")
+                                    return
+                                }
                                 switch (modelData.verb) {
                                 case "files": files.open(); break
                                 case "link": link.open(); break
@@ -515,7 +618,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "Transfers"; font.pixelSize: 23; font.bold: true; Layout.fillWidth: true }
+                        Label { text: "Transfers"; font.pixelSize: 28; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         DmonButton { design: window.designTokens; text: "Download folder"; glyph: "folder"; enabled: window.enabled("share"); onClicked: window.action("open-destination") }
                         DmonButton { design: window.designTokens; text: "Send files"; glyph: "send"; prominent: true; enabled: window.enabled("share"); onClicked: files.open() }
                     }
@@ -542,11 +645,11 @@ ApplicationWindow {
                     id: historyCard
                     visible: window.view === "Transfers" || (window.view === "Overview" && window.device?.isPaired === true)
                     Layout.fillWidth: true
-                    implicitHeight: Math.max(144, history.implicitHeight + 22)
+                    implicitHeight: Math.max(122, history.implicitHeight + 24)
                     color: dropArea.containsDrag ? design.raised : design.surface
                     radius: design.radius
-                    border.width: dropArea.containsDrag ? 1 : 0
-                    border.color: design.accent
+                    border.width: 1
+                    border.color: dropArea.containsDrag ? design.accent : design.hairline
                     readonly property var records: window.view === "Transfers"
                         ? plus.transfers.filter(entry => window.transferFilter === "All" || entry.direction === window.transferFilter.toLowerCase())
                         : plus.transfers.slice(0, 2)
@@ -558,8 +661,8 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         id: history
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 11
-                        spacing: 9
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12
+                        spacing: 8
                         RowLayout {
                             Layout.fillWidth: true
                             DmonIcon { glyph: "transfer"; ink: design.accent; Layout.preferredWidth: 15; Layout.preferredHeight: 15 }
@@ -594,7 +697,7 @@ ApplicationWindow {
                 ColumnLayout {
                     visible: window.view === "Discover"
                     Layout.fillWidth: true
-                    Label { text: "Discover devices"; font.pixelSize: 22; font.bold: true }
+                    Label { text: "Discover devices"; font.pixelSize: 28; font.weight: Font.DemiBold }
                     Label { Layout.fillWidth: true; text: "Choose a device in the sidebar or add an address on your network."; color: design.muted; wrapMode: Text.Wrap }
                     RowLayout {
                         DmonField { id: address; design: window.designTokens; Layout.fillWidth: true; placeholderText: "Device IP address"; onAccepted: plus.action("address", "", [text.trim()]) }
@@ -607,7 +710,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "Messages"; font.pixelSize: 23; font.bold: true; Layout.fillWidth: true }
+                        Label { text: "Messages"; font.pixelSize: 28; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         DmonButton { design: window.designTokens; enabled: window.enabled("sms"); text: "Refresh"; glyph: "transfer"; onClicked: window.fetchThreads() }
                         DmonButton { design: window.designTokens; prominent: true; enabled: window.enabled("sms"); text: "New SMS"; glyph: "plus"; onClicked: newSms.open() }
                     }
@@ -695,7 +798,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "Notifications"; font.pixelSize: 23; font.bold: true; Layout.fillWidth: true }
+                        Label { text: "Notifications"; font.pixelSize: 28; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         DmonButton { design: window.designTokens; text: "Refresh"; glyph: "transfer"; enabled: window.enabled("notifications"); onClicked: window.action("notifications") }
                     }
                     FeatureGate {
@@ -743,7 +846,7 @@ ApplicationWindow {
                     readonly property var state: window.phoneMedia ? window.player : window.localPlayer
                     visible: window.view === "Media"
                     Layout.fillWidth: true
-                    Label { text: "Media"; font.pixelSize: 23; font.bold: true }
+                    Label { text: "Media"; font.pixelSize: 28; font.weight: Font.DemiBold }
                     RowLayout {
                         DmonButton { design: window.designTokens; variant: "outline"; glyph: "desktop"; text: "This desktop"; selected: !window.phoneMedia; onClicked: { window.phoneMedia = false; window.refreshLocal() } }
                         DmonButton { design: window.designTokens; variant: "outline"; glyph: "phone"; text: "Phone"; selected: window.phoneMedia; onClicked: { window.phoneMedia = true; window.loadView(true) } }
@@ -831,12 +934,13 @@ ApplicationWindow {
                 ColumnLayout {
                     visible: window.view === "Settings"
                     Layout.fillWidth: true
-                    Label { text: "Settings"; font.pixelSize: 23; font.bold: true }
+                    Label { text: "Settings"; font.pixelSize: 28; font.weight: Font.DemiBold }
                     Rectangle {
-                        Layout.fillWidth: true; implicitHeight: appearanceSettings.implicitHeight + 20; radius: design.radius; color: design.surface
+                        Layout.fillWidth: true; implicitHeight: appearanceSettings.implicitHeight + 28; radius: design.radius; color: design.surface
+                        border.width: 1; border.color: design.hairline
                         ColumnLayout {
                             id: appearanceSettings
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 10
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14
                             Label { text: "Appearance"; font.bold: true; font.pixelSize: 15 }
                             CheckBox { text: "Use the design reference palette"; checked: appearance.referencePalette; onToggled: appearance.referencePalette = checked }
                             CheckBox { text: "Hide notification and message previews"; checked: appearance.hideNotificationContent; onToggled: appearance.hideNotificationContent = checked }
@@ -850,10 +954,11 @@ ApplicationWindow {
                     }
                     Rectangle {
                         visible: window.device?.isPaired === true
-                        Layout.fillWidth: true; implicitHeight: permissionSettings.implicitHeight + 20; radius: design.radius; color: design.surface
+                        Layout.fillWidth: true; implicitHeight: permissionSettings.implicitHeight + 28; radius: design.radius; color: design.surface
+                        border.width: 1; border.color: design.hairline
                         ColumnLayout {
                             id: permissionSettings
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 10
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14
                             Label { Layout.fillWidth: true; text: window.device?.name || "Device permissions"; textFormat: Text.PlainText; elide: Text.ElideRight; font.bold: true; font.pixelSize: 15 }
                             Label { visible: window.permissionsRefreshing; text: "Reading device permissions…"; color: design.muted }
                             Repeater {

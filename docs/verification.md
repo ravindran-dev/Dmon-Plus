@@ -1,4 +1,12 @@
-# Verification for Preview 2
+# Verification
+
+## Preview 3 interface refresh
+
+The Android 0.1.3 debug APK was installed on the paired CPH2603. Devices, Transfers, Alerts and Settings opened from the updated dock. The connected dashboard displayed the new file, clipboard and media icons. All 144 Android unit tests passed.
+
+The desktop 0.1.0-4 package was installed and launched on SwayFX. All six sidebar destinations opened in a Qt smoke test using the live desktop controller. The device overview was checked at regular and compact widths. The packaged CLI contract test passed, and the CPH2603 remained paired and reachable.
+
+## Preview 2 connectivity
 
 Preview 2 was exercised on the Arch/Dmon development host, an Android 15 emulator, and a physical CPH2603 running Android 16. The phone remained paired during the update. Pairing and revocation tests used separate daemon profiles and isolated network namespaces.
 

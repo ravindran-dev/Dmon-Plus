@@ -11,7 +11,8 @@ RowLayout {
     readonly property bool running: transfer.state === "running"
     signal cancel()
     Layout.fillWidth: true
-    spacing: 9
+    spacing: 11
+    implicitHeight: Math.max(42, transferContent.implicitHeight + 6)
 
     function sizeLabel(size) {
         if (size < 0 || size === undefined) return ""
@@ -24,12 +25,24 @@ RowLayout {
         return (transfer.direction === "sent" ? "Desktop → " + transfer.device : transfer.device + " → Desktop") + (size ? " · " + size : "")
     }
 
-    DmonIcon { glyph: "send"; ink: row.running ? row.design.accent : row.design.muted; Layout.preferredWidth: 15; Layout.preferredHeight: 15 }
+    Rectangle {
+        Layout.preferredWidth: 35
+        Layout.preferredHeight: 35
+        radius: 10
+        color: row.design.iconSurface
+        DmonIcon {
+            anchors.centerIn: parent
+            width: 17; height: 17
+            glyph: row.transfer.direction === "sent" ? "send" : "receive"
+            ink: row.running ? row.design.accent : row.design.muted
+        }
+    }
     ColumnLayout {
+        id: transferContent
         Layout.fillWidth: true
         spacing: 4
-        Label { Layout.fillWidth: true; text: row.transfer.name || ""; textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: 12 }
-        Label { Layout.fillWidth: true; text: row.summary(); textFormat: Text.PlainText; elide: Text.ElideRight; color: row.design.muted; font.pixelSize: 12 }
+        Label { Layout.fillWidth: true; text: row.transfer.name || ""; textFormat: Text.PlainText; elide: Text.ElideRight; font.weight: Font.DemiBold }
+        Label { Layout.fillWidth: true; text: row.summary(); textFormat: Text.PlainText; elide: Text.ElideRight; color: row.design.muted; font.pixelSize: 11 }
         ProgressBar {
             visible: row.running
             Layout.fillWidth: true

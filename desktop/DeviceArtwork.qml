@@ -6,16 +6,52 @@ Item {
     required property var design
     property bool desktopDevice: false
     property bool connected: false
-    implicitWidth: desktopDevice ? 92 : 76
-    implicitHeight: desktopDevice ? 138 : 132
+    implicitWidth: 170
+    implicitHeight: 141
+
+    Canvas {
+        id: rings
+        width: Math.min(184, art.width)
+        height: art.height
+        anchors.centerIn: parent
+        readonly property color accent: art.design.accent
+        readonly property color line: art.design.line
+        onAccentChanged: requestPaint()
+        onLineChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: {
+            const g = getContext("2d")
+            g.reset()
+            g.clearRect(0, 0, width, height)
+            g.translate(width / 2, height / 2)
+            g.rotate(-0.4)
+            const radius = Math.min(width * 0.43, height * 0.49)
+            const fill = g.createRadialGradient(0, 0, 1, 0, 0, radius)
+            fill.addColorStop(0, Qt.alpha(accent, 0.18))
+            fill.addColorStop(1, Qt.alpha(accent, 0))
+            g.fillStyle = fill
+            g.fillRect(-radius, -radius, 2 * radius, 2 * radius)
+            g.lineWidth = 1
+            for (let ring = 0; ring < 3; ring++) {
+                const xRadius = radius * (1 - ring * 0.18)
+                const yRadius = xRadius * 0.64
+                g.strokeStyle = Qt.alpha(ring === 0 ? accent : line, ring === 0 ? 0.29 : 0.85)
+                g.beginPath()
+                g.ellipse(-xRadius, -yRadius, 2 * xRadius, 2 * yRadius)
+                g.stroke()
+            }
+        }
+    }
 
     Rectangle {
         id: shell
-        width: parent.width - 3
-        height: art.desktopDevice ? 62 : parent.height - 4
+        width: art.desktopDevice ? Math.min(112, art.width - 9) : 66
+        height: art.desktopDevice ? 70 : 118
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: art.desktopDevice ? -8 : 0
+        anchors.verticalCenterOffset: art.desktopDevice ? -5 : 0
+        rotation: art.desktopDevice ? 0 : 9
         radius: art.desktopDevice ? 7 : 14
         antialiasing: true
         gradient: Gradient {
@@ -37,10 +73,10 @@ Item {
 
             Rectangle {
                 width: screen.width * 2
-                height: art.desktopDevice ? 16 : 42
+                height: art.desktopDevice ? 19 : 37
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: 15
-                rotation: art.desktopDevice ? -18 : -40
+                rotation: art.desktopDevice ? -23 : -43
                 opacity: art.connected ? 0.70 : 0.38
                 gradient: Gradient {
                     GradientStop { position: 0; color: art.design.accent }
@@ -52,7 +88,7 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: 4
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 21; height: 5; radius: 3
+                width: 16; height: 4; radius: 2
                 color: art.design.background
             }
             Rectangle {
@@ -65,7 +101,7 @@ Item {
             }
             Rectangle {
                 anchors.centerIn: parent
-                width: 26; height: 26; radius: 13
+                width: 27; height: 27; radius: 13.5
                 color: art.connected ? art.design.accent : Qt.alpha(art.design.raised, 0.85)
                 DmonIcon {
                     anchors.centerIn: parent
