@@ -29,21 +29,22 @@ for side in e2e e2e-peer; do
         export QT_PLUGIN_PATH="$(dirname "$2")${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
         exec "$2"' bash "$root/build/$side" "$daemon" > "$root/build/$side/daemon.log" 2>&1 &
     if [[ $side == e2e ]]; then session_a=$!; else session_b=$!; fi
-done
-for attempt in {1..60}; do
-    if [[ -s build/e2e/bus && -s build/e2e-peer/bus ]]; then break; fi
-    sleep 0.2
+    for attempt in {1..60}; do
+        if [[ -s $root/build/$side/bus ]]; then
+            test_bus=$(cat "$root/build/$side/bus")
+            owner=$(gdbus call --address "$test_bus" --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+                --method org.freedesktop.DBus.NameHasOwner org.kde.kdeconnect 2>/dev/null || true)
+            if [[ $owner == '(true,)' ]]; then break; fi
+        fi
+        sleep 0.2
+    done
+    [[ ${owner-} == '(true,)' ]]
+    DBUS_SESSION_BUS_ADDRESS="$test_bus" "$app" --cli doctor --json >/dev/null
 done
 bus_a=$(cat build/e2e/bus)
 bus_b=$(cat build/e2e-peer/bus)
 state_a="$root/build/e2e/state"
 state_b="$root/build/e2e-peer/state"
-for test_bus in "$bus_a" "$bus_b"; do
-    for attempt in {1..60}; do
-        if DBUS_SESSION_BUS_ADDRESS="$test_bus" "$app" --cli doctor --json >/dev/null; then break; fi
-        sleep 0.2
-    done
-done
 a() { DBUS_SESSION_BUS_ADDRESS="$bus_a" XDG_STATE_HOME="$state_a" "$app" --cli --json "$@"; }
 b() { DBUS_SESSION_BUS_ADDRESS="$bus_b" XDG_STATE_HOME="$state_b" "$app" --cli --json "$@"; }
 self() { DBUS_SESSION_BUS_ADDRESS="$1" gdbus call --session --dest org.kde.kdeconnect --object-path /modules/kdeconnect --method org.kde.kdeconnect.daemon.selfId | cut -d "'" -f 2; }
@@ -59,6 +60,12 @@ wait_value() {
     printf 'Timed out waiting for %s on %s\n' "$filter" "$cmd" >&2
     return 1
 }
+# When two peers share a host, use its active IPv4 address in addition to broadcast.
+local_ip=$(ip -o -4 addr show up scope global | awk 'NR == 1 { split($4, address, "/"); print address[1] }')
+if [[ -n $local_ip ]]; then
+    a address "$local_ip" >/dev/null
+    b address "$local_ip" >/dev/null
+fi
 a discover >/dev/null
 b discover >/dev/null
 if ! wait_value b "$a_id" '.result.isReachable' >/dev/null; then
@@ -99,6 +106,24 @@ a send "$b_id" "$root/build/e2e/fixtures/e2e.txt"
 for attempt in {1..35}; do [[ $(find build/e2e-peer/received -maxdepth 1 -type f | wc -l) -ge 2 ]] && break; sleep 0.2; done
 [[ $(find build/e2e-peer/received -maxdepth 1 -type f | wc -l) -eq 2 ]]
 grep -q '^Dmon Plus test file$' build/e2e-peer/received/e2e.txt
+dd if=/dev/zero of=build/e2e/fixtures/large.bin bs=1M count=16 status=none
+start=$(date +%s%N)
+a send "$b_id" "$root/build/e2e/fixtures/large.bin"
+for attempt in {1..80}; do [[ -f build/e2e-peer/received/large.bin ]] && break; sleep 0.2; done
+cmp build/e2e/fixtures/large.bin build/e2e-peer/received/large.bin
+elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+printf 'Transferred and compared 16 MiB between host-local peers in %s ms.\n' "$elapsed"
 a unpair "$b_id"
 wait_value b "$a_id" '(.result.isPaired | not)' >/dev/null
 echo 'Unpairing revoked both peer records.'
+b pair "$a_id"
+wait_value a "$b_id" '.result.isPairRequestedByPeer' >/dev/null
+code=$(a status "$b_id" | jq -r '.result.verificationKey')
+a accept "$b_id" "$code"
+wait_value b "$a_id" '.result.isPaired' >/dev/null
+if a send "$b_id" "$root/build/e2e/fixtures/e2e.txt"; then
+    echo 'A revoked permission was restored by re-pairing' >&2
+    exit 1
+fi
+a unpair "$b_id"
+echo 'Re-pairing requires sharing permission again.'

@@ -11,10 +11,30 @@ index 6864bf7..70e6017 100644
  public Q_SLOTS:
      Q_SCRIPTABLE void forceOnNetworkChange();
 diff --git a/core/device.cpp b/core/device.cpp
-index e502be9..fdd05d8 100644
+index e502be9..72542ed 100644
 --- a/core/device.cpp
 +++ b/core/device.cpp
-@@ -468,16 +468,23 @@ void Device::setPluginEnabled(const QString &pluginName, bool enabled)
+@@ -261,6 +261,9 @@ void Device::pairingHandler_incomingPairRequest()
+ void Device::pairingHandler_pairingSuccessful()
+ {
+     Q_ASSERT(d->m_pairingHandler->pairState() == PairState::Paired);
++    KConfigGroup permissions = KSharedConfig::openConfig(pluginsConfigFile())->group(QStringLiteral("Plugins"));
++    permissions.deleteGroup();
++    permissions.sync();
+     KdeConnectConfig::instance().addTrustedDevice(d->m_deviceInfo);
+     reloadPlugins(); // Will load/unload plugins
+     notifyPairStateChanged();
+@@ -278,6 +281,9 @@ void Device::pairingHandler_unpaired()
+ {
+     Q_ASSERT(d->m_pairingHandler->pairState() == PairState::NotPaired);
+     qCDebug(KDECONNECT_CORE) << "Unpaired";
++    KConfigGroup permissions = KSharedConfig::openConfig(pluginsConfigFile())->group(QStringLiteral("Plugins"));
++    permissions.deleteGroup();
++    permissions.sync();
+     KdeConnectConfig::instance().removeTrustedDevice(id());
+     reloadPlugins(); // Will load/unload plugins
+     notifyPairStateChanged();
+@@ -468,16 +474,23 @@ void Device::setPluginEnabled(const QString &pluginName, bool enabled)
  
      const QString enabledKey = pluginName + QStringLiteral("Enabled");
      pluginStates.writeEntry(enabledKey, enabled);

@@ -1,6 +1,6 @@
 # Security and privacy
 
-The backend reuses KDE Connect’s LAN discovery, TLS connections and saved device identity. Discovery can reveal the public device name and capabilities to the local network. Treat names as untrusted. Compare the pairing code displayed by both devices before accepting. Unpair devices you no longer trust. The trust record is owned by the current desktop user and Android app storage. D-Bus control is limited to the desktop session; other apps running as your user share its trust boundary.
+The backend reuses KDE Connect’s LAN discovery, TLS connections and saved device identity. Discovery can reveal the public device name and capabilities to the local network. Treat names as untrusted. Compare the pairing code displayed by both devices before accepting. Unpair devices you no longer trust. Re-pairing starts with the default permissions. The trust record is owned by the current desktop user and Android app storage. D-Bus control is limited to the desktop session; other apps running as your user share its trust boundary.
 
 Only basic battery, connectivity and ping capabilities start enabled for new devices. Sharing, clipboard, notification access, SMS, media, folder browsing and ringing use individual opt-ins. Android still requires the platform permission or special access for applicable plugins. The desktop backend disables remote input, lock/unlock, arbitrary remote commands and other unreviewed plugins. The systemd unit runs as the session user. Deployment does not open a router port or change firewall rules.
 
