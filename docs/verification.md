@@ -1,15 +1,21 @@
-# Verification for 0.1.0 preview
+# Verification for Preview 2
 
-The desktop build was exercised on the Arch/Dmon development host. Android was exercised on an Android 15 x86-64 emulator. The host’s existing Dmon tree and KDE Connect installation were separate from the test peers.
+Preview 2 was exercised on the Arch/Dmon development host, an Android 15 emulator, and a physical CPH2603 running Android 16. The phone remained paired during the update. Pairing and revocation tests used separate daemon profiles and isolated network namespaces.
 
 | Area | Executed |
 | --- | --- |
-| Desktop | Qt desktop launch with Wayland and offscreen platforms, Arch package build and unpack validation, desktop entry validation, structured CLI contract and device-state output |
-| Trust | Live LAN discovery between separate Qt daemon instances, matching pairing codes, rejection on both peers, explicit acceptance, ping, unpairing and fresh permission opt-in after re-pairing |
-| Files | Unapproved send rejected. After per-peer opt-in, a file arrived byte-for-byte, receive history reflected the saved byte count, and a duplicate name preserved the first file. A 16 MiB transfer between two peers on the same host was received and compared in 472 ms, including CLI and test overhead |
-| Dmon | Dmon SDK validated the widget manifest. The native `dmon plus` integration patch applies cleanly to the audited Dmon checkout. Dmon’s staging pipeline signed both packages and the Pacman database with a development key, and all three signatures verified |
-| Android | APK assembled, installed, launched and removed on Android 15. All 144 Android unit tests passed on JDK 21. Denying notification posting kept the app usable and displayed its pairing-notification status |
+| Desktop | Qt Quick launch on SwayFX and offscreen, updated Arch package installation, desktop entry validation, CLI contract and live device status |
+| Trust | LAN discovery, equal pairing codes, rejection, approval, ping, unpairing and a fresh permission opt-in after re-pairing. The physical phone’s battery percentage and charging state agreed with Android’s reported values |
+| Files | A fixture transferred between desktop and Android in both directions and matched byte for byte. Two isolated peers verified blocked transfers, cancelling a queued upload, sent and received history, and duplicate-name preservation. A 16 MiB transfer between those peers was compared in 528 ms including CLI and test overhead |
+| Clipboard | The same synthetic text arrived in both directions between SwayFX and the CPH2603 after fixing the desktop D-Bus call |
+| Phone folders | The desktop mounted an explicitly shared Android folder over SSHFS. A temporary fixture was written, read back and removed |
+| Messages | The phone provided its conversation list and the message history for one conversation. No SMS was sent during verification |
+| Notifications | A test Android notification arrived on the desktop with its content and timestamp. An inline reply reached the fixture app, and remote dismissal removed the test notification |
+| Playback | The desktop selected a silent Android fixture player, received track metadata and confirmed pause and play. Android controlled a silent desktop MPRIS fixture and confirmed pause, seek and play |
+| Ringing | A desktop ring request opened the CPH2603’s ringing screen. The test closed the screen to stop the alert. The phone’s Ring command reached the desktop and loaded its ringtone. Speaker output still needs confirmation |
+| Android | The debug APK was installed on the physical phone and on an Android 15 emulator. All 144 Android unit tests passed. The neutral navigation dock was visually checked on the emulator. Notification permission denial was exercised in Preview 1 |
+| Dmon | The Preview 1 widget manifest passed Dmon SDK validation, and the native `dmon plus` integration patch applied to the audited Dmon source tree. Dmon’s staging pipeline generated and verified development-key signatures for those packages and the Pacman database |
 
-`tests/desktop-e2e.sh` starts two isolated session buses and daemon profiles to repeat the desktop-to-desktop checks. Run it with the built frontend and patched daemon paths on a host where LAN discovery is available.
+`tests/desktop-e2e.sh` starts two isolated session buses and daemon profiles to repeat desktop-to-desktop checks, including the new manual clipboard D-Bus call. Run it with the built frontend and patched daemon paths on a host where LAN discovery is available.
 
-The emulator did not establish a paired Android-to-desktop session. Physical-device testing remains for pairing, reconnection, transfers, notification privacy and replies, playback, SSHFS, and reported battery state. Live theme switching and Dmon Pulse presentation also need a full session UI test. Screen sharing, webcam, virtual controller, SwayFX input and advanced theme synchronization are not shipped. No production performance benchmark or complete security review was run.
+Remaining device checks include Android permission denial across supported Android versions, notification filtering with a locked phone, phone playback seeking and volume, reconnection after a network change, and large or interrupted phone transfers. Live theme changes, Dmon Pulse presentation, the file-manager action and the widget need a full Dmon session walkthrough. Screen sharing, webcam streaming, virtual gamepad, SwayFX remote input and cross-device theme synchronization are planned. Production performance and a full security review remain pending.

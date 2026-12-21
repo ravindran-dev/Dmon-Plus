@@ -24,8 +24,6 @@ public:
     Q_INVOKABLE void sendFiles(const QString &device, const QList<QUrl> &urls);
     Q_INVOKABLE void sendClipboard(const QString &device);
     Q_INVOKABLE void setDestination(const QString &device, const QUrl &folder);
-    Q_INVOKABLE void openMessages(const QString &device);
-    Q_INVOKABLE void openDownloads();
 
 signals:
     void devicesChanged();
@@ -34,6 +32,9 @@ signals:
     void activity(const QString &verb, const QString &device, const QVariant &payload, const QString &error);
     void notificationsChanged();
     void mediaChanged();
+    void activeTransfersChanged();
+    void smsChanged();
+    void desktopMediaChanged();
 
 private slots:
     void scheduleRefresh();
@@ -41,6 +42,7 @@ private slots:
     void watchFiles();
     void notificationUpdate();
     void refreshTransferHistory();
+    void desktopPlayersChanged(const QString &name);
 
 private:
     QFileSystemWatcher watcher;
@@ -49,6 +51,7 @@ private:
     QVariantList history;
     QThreadPool jobs;
     QTimer refreshTimer;
+    QTimer desktopMediaTimer;
     QString tokenFile;
     bool refreshing = false;
     bool refreshAgain = false;

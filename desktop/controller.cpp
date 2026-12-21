@@ -13,7 +13,6 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QMimeData>
-#include <QProcess>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -46,6 +45,17 @@ Controller::Controller(QObject *parent) : QObject(parent)
         bus.connect(Plus::Service, {}, Plus::Device + QStringLiteral(".notifications"), QString::fromLatin1(signal), this, SLOT(notificationUpdate()));
     }
     bus.connect(Plus::Service, {}, Plus::Device + QStringLiteral(".mprisremote"), QStringLiteral("propertiesChanged"), this, SIGNAL(mediaChanged()));
+    bus.connect(Plus::Service, {}, Plus::Device + QStringLiteral(".share"), QStringLiteral("transfersChanged"), this, SIGNAL(activeTransfersChanged()));
+    for (const auto &signal : {"conversationCreated", "conversationUpdated", "conversationRemoved", "conversationLoaded"}) {
+        bus.connect(Plus::Service, {}, Plus::Device + QStringLiteral(".conversations"), QString::fromLatin1(signal), this, SIGNAL(smsChanged()));
+    }
+    desktopMediaTimer.setSingleShot(true);
+    desktopMediaTimer.setInterval(130);
+    connect(&desktopMediaTimer, &QTimer::timeout, this, &Controller::desktopMediaChanged);
+    bus.connect(QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"), QStringLiteral("org.freedesktop.DBus"),
+        QStringLiteral("NameOwnerChanged"), this, SLOT(desktopPlayersChanged(QString)));
+    bus.connect({}, QStringLiteral("/org/mpris/MediaPlayer2"), QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("PropertiesChanged"), &desktopMediaTimer, SLOT(start()));
     refresh();
 }
 
@@ -91,6 +101,13 @@ void Controller::scheduleRefresh()
 
 void Controller::notificationUpdate() { emit notificationsChanged(); }
 
+void Controller::desktopPlayersChanged(const QString &name)
+{
+    if (name.startsWith(QStringLiteral("org.mpris.MediaPlayer2."))) {
+        desktopMediaTimer.start();
+    }
+}
+
 void Controller::refresh()
 {
     if (refreshing) {
@@ -122,7 +139,7 @@ void Controller::action(const QString &verb, const QString &device, const QStrin
     auto *pending = new QFutureWatcher<Plus::Reply>(this);
     connect(pending, &QFutureWatcher<Plus::Reply>::finished, this, [this, pending, verb, device] {
         const auto reply = pending->result();
-        if (reply && verb == QStringLiteral("browse")) {
+        if (reply && (verb == QStringLiteral("browse") || verb == QStringLiteral("open-destination"))) {
             const auto mount = reply.data.toString();
             if (!QDesktopServices::openUrl(QUrl::fromLocalFile(mount))) {
                 emit activity(verb, device, {}, QStringLiteral("Could not open the mounted folders."));
@@ -132,7 +149,8 @@ void Controller::action(const QString &verb, const QString &device, const QStrin
         }
         emit activity(verb, device, reply.data, reply.error);
         pending->deleteLater();
-        if (verb != QStringLiteral("notifications") && verb != QStringLiteral("permissions") && verb != QStringLiteral("fingerprint") && verb != QStringLiteral("media")) {
+        if (verb == QStringLiteral("discover") || verb == QStringLiteral("address") || verb == QStringLiteral("pair")
+            || verb == QStringLiteral("unpair") || verb == QStringLiteral("accept") || verb == QStringLiteral("reject")) {
             scheduleRefresh();
         }
     });
@@ -161,24 +179,4 @@ void Controller::sendClipboard(const QString &device)
 void Controller::setDestination(const QString &device, const QUrl &folder)
 {
     action(QStringLiteral("destination"), device, {folder.toLocalFile()});
-}
-
-void Controller::openMessages(const QString &device)
-{
-    const auto candidates = current.value(QStringLiteral("devices")).toList();
-    for (const auto &item : candidates) {
-        const auto entry = item.toMap();
-        if (entry.value(QStringLiteral("id")).toString() == device
-            && entry.value(QStringLiteral("loaded")).toStringList().contains(QStringLiteral("kdeconnect_sms"))) {
-            if (QProcess::startDetached(QStringLiteral("kdeconnect-sms"), {})) {
-                return;
-            }
-        }
-    }
-    emit activity(QStringLiteral("messages"), device, {}, QStringLiteral("The paired device needs SMS access before opening Messages."));
-}
-
-void Controller::openDownloads()
-{
-    QDesktopServices::openUrl(QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)));
 }

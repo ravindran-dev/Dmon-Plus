@@ -5,7 +5,7 @@
 Install **Dmon Plus** and **Dmon Plus Core** together on Dmon Linux. Launch Dmon Plus from Dmon Hub or the app launcher, and open the Android companion. On either device, select the other device, request pairing, and compare the verification codes before approving. Enable each capability under the device’s permissions on both sides where required.
 
 ```sh
-sudo pacman -U dmon-plus-core-0.1.0-1-x86_64.pkg.tar.zst dmon-plus-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U dmon-plus-core-0.1.0-3-x86_64.pkg.tar.zst dmon-plus-0.1.0-3-x86_64.pkg.tar.zst
 systemctl --user start dmon-plusd.service
 dmon-plus-cli doctor --json
 ```
@@ -15,9 +15,9 @@ dmon-plus-cli doctor --json
 | Area | Available in 0.1 |
 | --- | --- |
 | Devices | LAN discovery, manual IP, pairing codes and fingerprints, remembered peers, battery, ping, unpairing |
-| Sharing | Multiple files, Android share sheet, desktop drag and drop, opt-in clipboard, explicit link opening, mobile history and desktop receive history |
-| Desktop | Qt Quick dashboard, Dmon theme reload, panel widget, file-manager action, progress for inbound transfers in Dmon Pulse |
-| Optional plugins | Phone notifications, SMS through KDE Connect Messages, MPRIS media controls, ringing, and authorized Android folders through SSHFS |
+| Sharing | Multiple files, Android share sheet, desktop drag and drop, opt-in clipboard, explicit link opening, transfer history on both platforms, cancellable desktop uploads |
+| Desktop | Qt Quick device dashboard, Transfers, Messages, Notifications, Media and Settings pages, live Dmon theme reload, panel widget, file-manager action and Dmon Pulse transfer progress |
+| Optional plugins | Phone notifications with inline actions when supported, SMS in the desktop app, MPRIS playback, ringing and authorized Android folders through SSHFS |
 
 Remote input is disabled in this desktop backend pending a SwayFX implementation with compositor authorization and lock-screen enforcement. Screen sharing, Camera Bridge, Gaming Hub controller and cross-device theme sharing are outside this build. See the verification report before deploying.
 

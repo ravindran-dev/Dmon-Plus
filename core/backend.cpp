@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "core/backend.h"
+#include "core/media.h"
 
 #include <QDBusMetaType>
 #include <QDBusMessage>
@@ -62,6 +63,18 @@ bool managed()
 }
 
 QStringList strings(const Reply &result) { return result ? qdbus_cast<QStringList>(result.data) : QStringList{}; }
+
+Reply rows(Reply result)
+{
+    if (result) {
+        QVariantList entries;
+        for (const auto &item : qdbus_cast<QVariantList>(result.data)) {
+            entries.push_back(qdbus_cast<QVariantMap>(item));
+        }
+        result.data = entries;
+    }
+    return result;
+}
 
 QVariantMap describe(const QString &id)
 {
@@ -156,6 +169,9 @@ Reply Backend::devices() const
 
 Reply Backend::perform(const QString &action, const QString &id, const QStringList &args) const
 {
+    if (action == QStringLiteral("desktop-media")) {
+        return desktopMedia(args);
+    }
     if (action == QStringLiteral("devices") || action == QStringLiteral("doctor")) {
         return devices();
     }
@@ -272,6 +288,41 @@ Reply Backend::perform(const QString &action, const QString &id, const QStringLi
             ? pluginCall(path, plugin, method, arguments)
             : fail(QStringLiteral("Enable this capability for the device first."));
     };
+    if (action == QStringLiteral("active-transfers")) {
+        return rows(require(QStringLiteral("share"), QStringLiteral("activeTransfers")));
+    }
+    if (action == QStringLiteral("cancel-transfer")) {
+        const auto result = require(QStringLiteral("share"), QStringLiteral("cancelTransfer"), {args.value(0)});
+        return result && !result.data.toBool() ? fail(QStringLiteral("This transfer has already finished or cannot be cancelled.")) : result;
+    }
+    if (action == QStringLiteral("sms") || action == QStringLiteral("sms-thread") || action == QStringLiteral("sms-fetch") || action == QStringLiteral("sms-send")) {
+        if (!loaded.contains(QStringLiteral("kdeconnect_sms"))) {
+            return fail(QStringLiteral("Enable messages for this device first."));
+        }
+        const auto conversations = Device + QStringLiteral(".conversations");
+        bool valid = false;
+        const auto thread = args.value(0).toLongLong(&valid);
+        if (action == QStringLiteral("sms")) {
+            return rows(call(path, conversations, QStringLiteral("dmonThreads")));
+        }
+        if (action == QStringLiteral("sms-fetch") && args.isEmpty()) {
+            return call(path, conversations, QStringLiteral("requestAllConversationThreads"));
+        }
+        if (action == QStringLiteral("sms-send")) {
+            const auto sent = call(path, conversations, QStringLiteral("dmonSend"), {valid ? thread : -1, args.value(1), args.value(2)});
+            return sent && !sent.data.toBool() ? fail(QStringLiteral("Enter a valid phone number and message, or select a conversation.")) : sent;
+        }
+        if (!valid || thread < 0) {
+            return fail(QStringLiteral("Choose a conversation."));
+        }
+        if (action == QStringLiteral("sms-fetch")) {
+            return call(path + QStringLiteral("/sms"), Device + QStringLiteral(".sms"), QStringLiteral("requestConversation"), {thread, -1ll, 40ll});
+        }
+        return rows(call(path, conversations, QStringLiteral("dmonMessages"), {thread}));
+    }
+    if (action == QStringLiteral("open-destination")) {
+        return require(QStringLiteral("share"), QStringLiteral("receiveDirectory"));
+    }
     if (action == QStringLiteral("ring")) {
         return require(QStringLiteral("findmyphone"), QStringLiteral("ring"));
     }
@@ -296,7 +347,8 @@ Reply Backend::perform(const QString &action, const QString &id, const QStringLi
         if (args.value(0).isEmpty()) {
             return fail(QStringLiteral("There is no shareable clipboard text."));
         }
-        return require(QStringLiteral("clipboard"), QStringLiteral("sendClipboard"), {QVariant::fromValue(QDBusVariant(args[0]))});
+        const auto result = require(QStringLiteral("clipboard"), QStringLiteral("sendClipboardText"), {args[0]});
+        return result && !result.data.toBool() ? fail(QStringLiteral("The device could not receive clipboard text.")) : result;
     }
     if (action == QStringLiteral("notifications") || action == QStringLiteral("dismiss") || action == QStringLiteral("reply")) {
         const auto plugin = QStringLiteral("notifications");
@@ -331,7 +383,10 @@ Reply Backend::perform(const QString &action, const QString &id, const QStringLi
         }
         const auto playerPath = path + QLatin1Char('/') + plugin;
         const auto iface = Device + QLatin1Char('.') + plugin;
-        const auto state = properties(playerPath, iface);
+        auto state = properties(playerPath, iface);
+        const auto art = QUrl(state.value(QStringLiteral("localAlbumArtUrl")).toString());
+        if (art.isLocalFile()) state.insert(QStringLiteral("art"), art.toString());
+        state.insert(QStringLiteral("canVolume"), state.contains(QStringLiteral("volume")));
         if (args.isEmpty()) {
             return {state, {}};
         }

@@ -23,6 +23,8 @@ int main(int argc, char **argv)
         return runCli(args);
     }
     QApplication app(argc, argv);
+    app.setOrganizationName(QStringLiteral("Dmon"));
+    app.setOrganizationDomain(QStringLiteral("dmon.local"));
     app.setApplicationName(QStringLiteral("Dmon Plus"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
     app.setDesktopFileName(QStringLiteral("org.dmon.Plus"));

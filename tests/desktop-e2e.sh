@@ -66,14 +66,17 @@ if [[ -n $local_ip ]]; then
     a address "$local_ip" >/dev/null
     b address "$local_ip" >/dev/null
 fi
-a discover >/dev/null
-b discover >/dev/null
-if ! wait_value b "$a_id" '.result.isReachable' >/dev/null; then
-    wait_value a "$b_id" '.result.isReachable' >/dev/null
-    first=$bus_a; bus_a=$bus_b; bus_b=$first
-    first=$a_id; a_id=$b_id; b_id=$first
-    first=$state_a; state_a=$state_b; state_b=$first
-fi
+for attempt in {1..12}; do
+    a discover >/dev/null
+    sleep 0.4
+    a_ready=$(a status "$b_id" | jq -r '.result.isReachable' || true)
+    b_ready=$(b status "$a_id" | jq -r '.result.isReachable' || true)
+    if [[ $a_ready == true && $b_ready == true ]]; then break; fi
+    b discover >/dev/null
+    sleep 0.8
+done
+wait_value a "$b_id" '.result.isReachable' >/dev/null
+wait_value b "$a_id" '.result.isReachable' >/dev/null
 b pair "$a_id"
 wait_value a "$b_id" '.result.isPairRequestedByPeer' >/dev/null
 code=$(a status "$b_id" | jq -r '.result.verificationKey')
@@ -91,15 +94,32 @@ wait_value a "$b_id" '.result.isPaired' >/dev/null
 wait_value b "$a_id" '.result.isPaired' >/dev/null
 echo 'Pairing approved on both sides.'
 a ping "$b_id"
+a permissions "$b_id" clipboard on >/dev/null
+b permissions "$a_id" clipboard on >/dev/null
+[[ $(gdbus call --address "$bus_a" --dest org.kde.kdeconnect \
+    --object-path "/modules/kdeconnect/devices/$b_id/clipboard" \
+    --method org.kde.kdeconnect.device.clipboard.sendClipboardText 'Dmon Plus test clipboard') == '(true,)' ]]
+echo 'Manual clipboard text was accepted by the paired transport.'
 mkdir -p build/e2e/fixtures build/e2e-peer/received
 printf 'Dmon Plus test file\n' > build/e2e/fixtures/e2e.txt
 if a send "$b_id" "$root/build/e2e/fixtures/e2e.txt"; then echo 'Unauthorized send succeeded' >&2; exit 1; fi
 a permissions "$b_id" files on
+# Leave sharing disabled at the receiver so the real upload stays queued.
+a send "$b_id" "$root/build/e2e/fixtures/e2e.txt"
+share_path="/modules/kdeconnect/devices/$b_id/share"
+share_iface=org.kde.kdeconnect.device.share
+queue=$(gdbus call --address "$bus_a" --dest org.kde.kdeconnect --object-path "$share_path" --method "$share_iface.activeTransfers")
+transfer_id=$(sed -n "s/.*'id': <'\\([^']*\\)'>.*/\\1/p" <<<"$queue")
+[[ $transfer_id =~ ^[0-9a-f-]{36}$ ]]
+[[ $(gdbus call --address "$bus_a" --dest org.kde.kdeconnect --object-path "$share_path" --method "$share_iface.cancelTransfer" "$transfer_id") == '(true,)' ]]
+a transfers | jq -e '.result[] | select(.name == "e2e.txt" and .direction == "sent" and .state == "cancelled")' >/dev/null
+echo 'Queued upload was cancelled and recorded in history.'
 b permissions "$a_id" files on
 DBUS_SESSION_BUS_ADDRESS="$bus_b" gdbus call --session --dest org.kde.kdeconnect --object-path "/modules/kdeconnect/devices/$a_id/share" --method org.kde.kdeconnect.device.share.setDestination "$root/build/e2e-peer/received"
 a send "$b_id" "$root/build/e2e/fixtures/e2e.txt"
 for attempt in {1..35}; do [[ -f build/e2e-peer/received/e2e.txt ]] && break; sleep 0.2; done
 cmp build/e2e/fixtures/e2e.txt build/e2e-peer/received/e2e.txt
+a transfers | jq -e '.result[] | select(.name == "e2e.txt" and .direction == "sent" and .state == "done")' >/dev/null
 b transfers | jq -e '.result[] | select(.name == "e2e.txt" and .state == "done" and .bytes == 20)'
 printf 'Dmon Plus second version\n' > build/e2e/fixtures/e2e.txt
 a send "$b_id" "$root/build/e2e/fixtures/e2e.txt"

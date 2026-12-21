@@ -1,5 +1,5 @@
 diff --git a/build.gradle.kts b/build.gradle.kts
-index befd003..4dc3d47 100644
+index befd003..dda6b4f 100644
 --- a/build.gradle.kts
 +++ b/build.gradle.kts
 @@ -39,11 +39,11 @@ android {
@@ -12,8 +12,8 @@ index befd003..4dc3d47 100644
          targetSdk = 37
 -        versionCode = 13706
 -        versionName = "1.37.6"
-+        versionCode = 1
-+        versionName = "0.1.0"
++        versionCode = 3
++        versionName = "0.1.2"
          proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
      }
      buildFeatures {
@@ -306,10 +306,10 @@ index b63cdea..0e459e5 100644
              if (isCancelled) {
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt b/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt
 new file mode 100644
-index 0000000..29ace99
+index 0000000..aa90648
 --- /dev/null
 +++ b/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,46 @@
 +/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
 +package org.kde.kdeconnect.plugins.share
 +
@@ -342,6 +342,13 @@ index 0000000..29ace99
 +    @Synchronized
 +    fun clear(context: Context, deviceId: String) {
 +        preferences(context).edit().remove(deviceId).apply()
++    }
++
++    fun observe(context: Context, onChange: () -> Unit): () -> Unit {
++        val store = preferences(context)
++        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> onChange() }
++        store.registerOnSharedPreferenceChangeListener(listener)
++        return { store.unregisterOnSharedPreferenceChangeListener(listener) }
 +    }
 +
 +    private fun read(context: Context, id: String): JSONArray =
@@ -443,19 +450,18 @@ index 4599453..0649c18 100644
  
      private fun receiveFile(np: NetworkPacket) {
 diff --git a/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt b/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt
-index b9bde72..f47ec38 100644
+index b9bde72..999357b 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt
-@@ -37,6 +37,8 @@ import org.kde.kdeconnect.extensions.setupBottomPadding
+@@ -37,6 +37,7 @@ import org.kde.kdeconnect.extensions.setupBottomPadding
  import org.kde.kdeconnect.helpers.security.SslHelper
  import org.kde.kdeconnect.plugins.Plugin
  import org.kde.kdeconnect.plugins.battery.BatteryPlugin
 +import org.kde.kdeconnect.plugins.share.DmonTransferHistory
-+import android.text.format.Formatter
  import org.kde.kdeconnect.plugins.connectivityreport.ConnectivityReportPlugin
  import org.kde.kdeconnect.ui.compose.KdeTheme
  import org.kde.kdeconnect.ui.compose.screen.device.DeviceErrorScreen
-@@ -149,6 +151,7 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
+@@ -149,6 +150,7 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
                          // Remove listener so buttons don't show for an instant before changing the view
                          removePairingCallback(pairingCallback)
                          removePluginsChangedListener(pluginsChangedListener)
@@ -463,34 +469,7 @@ index b9bde72..f47ec38 100644
                          unpair()
                      }
                      (activity as? MainActivity)?.onDeviceSelected(null)
-@@ -185,6 +188,26 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
-         refreshUI()
-     }
- 
-+    private fun showTransferHistory() {
-+        val context = requireContext()
-+        val entries = DmonTransferHistory.entries(context, deviceId)
-+        val history = MaterialAlertDialogBuilder(context)
-+            .setTitle(R.string.dmon_transfer_history)
-+            .setPositiveButton(R.string.ok, null)
-+        if (entries.isEmpty()) {
-+            history.setMessage(R.string.dmon_no_transfers)
-+        } else {
-+            val lines = entries.map { entry ->
-+                val direction = getString(if (entry.incoming) R.string.dmon_received else R.string.dmon_sent)
-+                val size = if (entry.bytes >= 0) " · ${Formatter.formatShortFileSize(context, entry.bytes)}" else ""
-+                "${entry.name}\n$direction$size"
-+            }
-+            history.setItems(lines.toTypedArray(), null)
-+            history.setNeutralButton(R.string.dmon_clear_history) { _, _ -> DmonTransferHistory.clear(context, deviceId) }
-+        }
-+        history.show()
-+    }
-+
-     private fun refreshDevicesAction() {
-         BackgroundService.ForceRefreshConnections(requireContext())
-         viewModel.setRefreshing(refreshing = true)
-@@ -243,8 +266,12 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
+@@ -243,8 +245,12 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
                      when (device.pairStatus) {
                          PairingHandler.PairState.Paired -> {
                              if (device.isReachable) {
@@ -505,16 +484,310 @@ index b9bde72..f47ec38 100644
                                  val pluginsNeedPermissions =
                                      device.pluginsWithoutPermissions.values.filter { plugin ->
                                          device.isPluginEnabled(plugin.pluginKey)
-@@ -254,6 +281,9 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
+@@ -254,6 +260,8 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
                                          device.isPluginEnabled(plugin.pluginKey)
                                      }
                                  PluginsScreen(
 +                                    deviceName = device.name,
-+                                    onHistory = { showTransferHistory() },
 +                                    onPermissions = { startActivity(PluginSettingsActivity.createIntent(requireActivity(), deviceId)) },
                                      pluginsWithButtons = pluginsWithButtons,
                                      pluginsNeedPermissions = pluginsNeedPermissions,
                                      pluginsNeedOptionalPermissions = pluginsNeedOptionalPermissions,
+diff --git a/src/main/java/org/kde/kdeconnect/ui/DmonDockFragment.kt b/src/main/java/org/kde/kdeconnect/ui/DmonDockFragment.kt
+new file mode 100644
+index 0000000..fc00083
+--- /dev/null
++++ b/src/main/java/org/kde/kdeconnect/ui/DmonDockFragment.kt
+@@ -0,0 +1,166 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++package org.kde.kdeconnect.ui
++
++import android.content.Intent
++import android.os.Bundle
++import android.provider.Settings
++import android.text.format.Formatter
++import android.view.LayoutInflater
++import android.view.View
++import android.view.ViewGroup
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
++import androidx.compose.material3.Button
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.ComposeView
++import androidx.compose.ui.platform.ViewCompositionStrategy
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.dp
++import androidx.core.app.NotificationManagerCompat
++import androidx.fragment.app.Fragment
++import org.kde.kdeconnect.Device
++import org.kde.kdeconnect.KdeConnect
++import org.kde.kdeconnect.plugins.share.DmonTransferHistory
++import org.kde.kdeconnect.ui.compose.DmonDestination
++import org.kde.kdeconnect.ui.compose.DmonGlassCard
++import org.kde.kdeconnect.ui.compose.KdeTheme
++import org.kde.kdeconnect_tp.R
++
++class DmonDockFragment : Fragment() {
++    private val paired = mutableStateOf<List<Device>>(emptyList())
++    private val notificationAccess = mutableStateOf(false)
++    private val destination by lazy { DmonDestination.valueOf(requireArguments().getString("destination")!!) }
++
++    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View =
++        ComposeView(requireContext()).apply {
++            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
++            setContent { KdeTheme(context) { DockPage() } }
++        }
++
++    override fun onViewCreated(view: View, state: Bundle?) {
++        super.onViewCreated(view, state)
++        (activity as? MainActivity)?.supportActionBar?.apply {
++            setTitle(destination.label)
++            subtitle = null
++        }
++    }
++
++    override fun onStart() {
++        super.onStart()
++        refresh()
++        KdeConnect.getInstance().addDeviceListChangedCallback("DmonDockFragment") { activity?.runOnUiThread(::refresh) }
++    }
++
++    override fun onResume() {
++        super.onResume()
++        refresh()
++    }
++
++    override fun onStop() {
++        KdeConnect.getInstance().removeDeviceListChangedCallback("DmonDockFragment")
++        super.onStop()
++    }
++
++    private fun refresh() {
++        val context = context ?: return
++        paired.value = KdeConnect.getInstance().devices.values.filter { it.isPaired }.sortedBy { it.name }
++        notificationAccess.value = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
++    }
++
++    @Composable
++    private fun DockPage() {
++        var historyChanged by remember { mutableIntStateOf(0) }
++        val context = requireContext()
++        val devices by paired
++        val access by notificationAccess
++        DisposableEffect(context, destination) {
++            val unsubscribe = if (destination == DmonDestination.TRANSFERS) DmonTransferHistory.observe(context) { historyChanged++ } else null
++            onDispose { unsubscribe?.invoke() }
++        }
++        val history = remember(devices, historyChanged) {
++            devices.associate { it.deviceId to DmonTransferHistory.entries(context, it.deviceId) }
++        }
++        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
++            LazyColumn(
++                Modifier.fillMaxSize(),
++                contentPadding = PaddingValues(horizontal = 17.dp, vertical = 14.dp),
++                verticalArrangement = Arrangement.spacedBy(9.dp),
++            ) {
++                if (destination == DmonDestination.ALERTS) {
++                    item {
++                        DmonGlassCard(Modifier.fillMaxWidth(), highlighted = true) {
++                            Column(Modifier.padding(19.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++                                Icon(painterResource(R.drawable.dmon_ic_bell), null, tint = MaterialTheme.colorScheme.primary)
++                                Text(stringResource(R.string.dmon_notification_settings), style = MaterialTheme.typography.titleLarge)
++                                Text(stringResource(R.string.dmon_notification_explanation), color = MaterialTheme.colorScheme.onSurfaceVariant)
++                                Text(stringResource(if (access) R.string.dmon_notification_granted else R.string.dmon_notification_not_granted),
++                                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
++                                Button(onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
++                                    Text(stringResource(R.string.dmon_notification_open))
++                                }
++                            }
++                        }
++                    }
++                    items(devices, key = { it.deviceId }) { device ->
++                        DmonGlassCard(Modifier.fillMaxWidth(), onClick = { startActivity(PluginSettingsActivity.createIntent(context, device.deviceId)) }) {
++                            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
++                                Text(device.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
++                                Icon(painterResource(R.drawable.ic_settings_24dp), stringResource(R.string.dmon_permissions), tint = MaterialTheme.colorScheme.primary)
++                            }
++                        }
++                    }
++                } else if (history.values.all { it.isEmpty() }) {
++                    item {
++                        DmonGlassCard(Modifier.fillMaxWidth(), highlighted = true) {
++                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                                Icon(painterResource(R.drawable.dmon_ic_transfer), null, tint = MaterialTheme.colorScheme.primary)
++                                Text(stringResource(R.string.dmon_transfer_history), style = MaterialTheme.typography.titleLarge)
++                                Text(stringResource(if (devices.isEmpty()) R.string.dmon_no_paired_devices else R.string.dmon_no_transfers),
++                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
++                            }
++                        }
++                    }
++                } else {
++                    for (device in devices) {
++                        val entries = history[device.deviceId].orEmpty()
++                        if (entries.isEmpty()) continue
++                        item {
++                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
++                                Text(device.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
++                                OutlinedButton(onClick = { DmonTransferHistory.clear(context, device.deviceId) }) { Text(stringResource(R.string.dmon_clear_history)) }
++                            }
++                        }
++                        items(entries) { entry ->
++                            DmonGlassCard(Modifier.fillMaxWidth()) {
++                                Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
++                                    Icon(painterResource(R.drawable.dmon_ic_transfer), null, tint = MaterialTheme.colorScheme.primary)
++                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
++                                        Text(entry.name, style = MaterialTheme.typography.titleSmall)
++                                        val direction = stringResource(if (entry.incoming) R.string.dmon_received else R.string.dmon_sent)
++                                        val detail = if (entry.bytes < 0) direction else "$direction · ${Formatter.formatShortFileSize(context, entry.bytes)}"
++                                        Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    companion object {
++        internal fun newInstance(destination: DmonDestination) = DmonDockFragment().apply {
++            arguments = Bundle().apply { putString("destination", destination.name) }
++        }
++    }
++}
+diff --git a/src/main/java/org/kde/kdeconnect/ui/MainActivity.kt b/src/main/java/org/kde/kdeconnect/ui/MainActivity.kt
+index 30a1278..f6e8df2 100644
+--- a/src/main/java/org/kde/kdeconnect/ui/MainActivity.kt
++++ b/src/main/java/org/kde/kdeconnect/ui/MainActivity.kt
+@@ -17,6 +17,9 @@ import android.util.Log
+ import android.view.Menu
+ import android.view.MenuItem
+ import android.view.View
++import android.view.ViewGroup
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.ui.platform.ViewCompositionStrategy
+ import android.widget.ImageView
+ import android.widget.TextView
+ import androidx.activity.OnBackPressedCallback
+@@ -32,6 +35,7 @@ import androidx.core.view.WindowInsetsCompat
+ import androidx.core.view.get
+ import androidx.core.view.size
+ import androidx.core.view.updatePadding
++import androidx.core.view.updateLayoutParams
+ import androidx.drawerlayout.widget.DrawerLayout
+ import androidx.fragment.app.Fragment
+ import androidx.preference.PreferenceManager
+@@ -42,12 +46,17 @@ import org.kde.kdeconnect.KdeConnect
+ import org.kde.kdeconnect.extensions.setOnApplyWindowInsetsListenerCompat
+ import org.kde.kdeconnect.helpers.DeviceHelper
+ import org.kde.kdeconnect.ui.about.AboutFragment
++import org.kde.kdeconnect.ui.compose.DmonDestination
++import org.kde.kdeconnect.ui.compose.DmonDock
++import org.kde.kdeconnect.ui.compose.KdeTheme
+ import org.kde.kdeconnect_tp.R
+ import org.kde.kdeconnect_tp.databinding.ActivityMainBinding
+ 
+ private const val MENU_ENTRY_ADD_DEVICE = 1 //0 means no-selection
+ private const val MENU_ENTRY_SETTINGS = 2
+ private const val MENU_ENTRY_ABOUT = 3
++private const val MENU_ENTRY_TRANSFERS = 4
++private const val MENU_ENTRY_ALERTS = 5
+ private const val MENU_ENTRY_DEVICE_FIRST_ID = 1000 //All subsequent ids are devices in the menu
+ private const val MENU_ENTRY_DEVICE_UNKNOWN = 9999 //It's still a device, but we don't know which one yet
+ private const val STATE_SELECTED_MENU_ENTRY = "selected_entry" //Saved only in onSaveInstanceState
+@@ -73,12 +82,19 @@ class MainActivity : AppCompatActivity(), OnSharedPreferenceChangeListener {
+ 
+     private lateinit var mNavViewDeviceName: TextView
+ 
++    private val activeDock = mutableStateOf(DmonDestination.DEVICES)
+     private var mCurrentDevice: String? = null
+     private var mCurrentMenuEntry = 0
+         set(value) {
+             field = value
+             //Enabling "go to default fragment on back" callback when user in settings or "about" fragment
+-            mainFragmentCallback.isEnabled = value == MENU_ENTRY_SETTINGS || value == MENU_ENTRY_ABOUT
++            activeDock.value = when (value) {
++                MENU_ENTRY_TRANSFERS -> DmonDestination.TRANSFERS
++                MENU_ENTRY_ALERTS -> DmonDestination.ALERTS
++                MENU_ENTRY_SETTINGS -> DmonDestination.SETTINGS
++                else -> DmonDestination.DEVICES
++            }
++            mainFragmentCallback.isEnabled = value in MENU_ENTRY_SETTINGS..MENU_ENTRY_ALERTS
+         }
+     private val preferences: SharedPreferences by lazy { getSharedPreferences("stored_menu_selection", MODE_PRIVATE) }
+     private val mMapMenuToDeviceId = HashMap<MenuItem, String>()
+@@ -105,6 +121,17 @@ class MainActivity : AppCompatActivity(), OnSharedPreferenceChangeListener {
+         val root = binding.root
+         setContentView(root)
+         mDrawerLayout = root as? DrawerLayout
++        binding.coordinatorLayout.setBackgroundColor(ContextCompat.getColor(this, R.color.dmon_window))
++        binding.toolbarLayout.root.setBackgroundColor(ContextCompat.getColor(this, R.color.dmon_toolbar))
++        val dock = requireNotNull(binding.dmonDock)
++        dock.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
++        dock.setContent { KdeTheme(this) { DmonDock(activeDock.value, ::openDockDestination) } }
++        dock.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
++            val height = bottom - top
++            if ((binding.container.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin != height) {
++                binding.container.updateLayoutParams<ViewGroup.MarginLayoutParams> { bottomMargin = height }
++            }
++        }
+ 
+         // Pad the drawer header directly: DrawerLayout's default child dispatch stops at
+         // AppBarLayout (which consumes the insets via its own fitsSystemWindows), so neither
+@@ -113,6 +140,9 @@ class MainActivity : AppCompatActivity(), OnSharedPreferenceChangeListener {
+             mNavigationView.getHeaderView(0)?.updatePadding(
+                 top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+             )
++            val navigation = insets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout())
++            dock.updatePadding(left = navigation.left, right = navigation.right, bottom = navigation.bottom)
++            dock.visibility = if (insets.isVisible(WindowInsetsCompat.Type.ime())) View.INVISIBLE else View.VISIBLE
+             insets
+         }
+ 
+@@ -339,6 +369,33 @@ class MainActivity : AppCompatActivity(), OnSharedPreferenceChangeListener {
+         }
+     }
+ 
++    private fun openDockDestination(destination: DmonDestination) {
++        when (destination) {
++            DmonDestination.DEVICES -> {
++                val current = currentFragment
++                if (current is DeviceFragment) onDeviceSelected(null)
++                else if (current !is PairingFragment) onDeviceSelected(mCurrentDevice)
++                return
++            }
++            DmonDestination.TRANSFERS -> {
++                if (mCurrentMenuEntry == MENU_ENTRY_TRANSFERS) return
++                mCurrentMenuEntry = MENU_ENTRY_TRANSFERS
++                setContentFragment(DmonDockFragment.newInstance(destination))
++            }
++            DmonDestination.ALERTS -> {
++                if (mCurrentMenuEntry == MENU_ENTRY_ALERTS) return
++                mCurrentMenuEntry = MENU_ENTRY_ALERTS
++                setContentFragment(DmonDockFragment.newInstance(destination))
++            }
++            DmonDestination.SETTINGS -> {
++                if (mCurrentMenuEntry == MENU_ENTRY_SETTINGS) return
++                mCurrentMenuEntry = MENU_ENTRY_SETTINGS
++                setContentFragment(SettingsFragment())
++            }
++        }
++        uncheckAllMenuItems(mNavigationView.menu)
++    }
++
+     private val currentFragment: Fragment?
+         get() = supportFragmentManager.findFragmentById(R.id.container)
+ 
 diff --git a/src/main/java/org/kde/kdeconnect/ui/PairingFragment.kt b/src/main/java/org/kde/kdeconnect/ui/PairingFragment.kt
 index 881987c..e1d44c8 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/PairingFragment.kt
@@ -528,11 +801,171 @@ index 881987c..e1d44c8 100644
  
          activity?.addMenuProvider(menuProvider, viewLifecycleOwner, Lifecycle.State.RESUMED)
  
+diff --git a/src/main/java/org/kde/kdeconnect/ui/compose/DmonGlass.kt b/src/main/java/org/kde/kdeconnect/ui/compose/DmonGlass.kt
+new file mode 100644
+index 0000000..fe3e350
+--- /dev/null
++++ b/src/main/java/org/kde/kdeconnect/ui/compose/DmonGlass.kt
+@@ -0,0 +1,154 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++package org.kde.kdeconnect.ui.compose
++
++import androidx.annotation.DrawableRes
++import androidx.annotation.StringRes
++import androidx.compose.animation.animateColorAsState
++import androidx.compose.animation.core.Spring
++import androidx.compose.animation.core.animateDpAsState
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.animation.core.spring
++import androidx.compose.foundation.Canvas
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.interaction.MutableInteractionSource
++import androidx.compose.foundation.interaction.collectIsPressedAsState
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.selection.selectable
++import androidx.compose.foundation.selection.selectableGroup
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.shadow
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Brush
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.Path
++import androidx.compose.ui.graphics.StrokeCap
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.hapticfeedback.HapticFeedbackType
++import androidx.compose.ui.platform.LocalHapticFeedback
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import org.kde.kdeconnect_tp.R
++
++internal enum class DmonDestination(@StringRes val label: Int, @DrawableRes val icon: Int) {
++    DEVICES(R.string.dmon_nav_devices, R.drawable.ic_device_desktop_32dp),
++    TRANSFERS(R.string.dmon_nav_transfers, R.drawable.dmon_ic_transfer),
++    ALERTS(R.string.dmon_nav_alerts, R.drawable.dmon_ic_bell),
++    SETTINGS(R.string.settings, R.drawable.ic_settings_24dp),
++}
++
++private val capsule = RoundedCornerShape(percent = 50)
++
++@Composable
++internal fun DmonDock(selected: DmonDestination, onSelect: (DmonDestination) -> Unit) {
++    val colors = MaterialTheme.colorScheme
++    Box(
++        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 7.dp),
++        contentAlignment = Alignment.Center,
++    ) {
++        BoxWithConstraints(
++            Modifier.widthIn(max = 460.dp).fillMaxWidth().height(62.dp)
++                .shadow(3.dp, capsule).clip(capsule).background(colors.surfaceContainer)
++                .border(1.dp, colors.outlineVariant, capsule).padding(4.dp),
++        ) {
++            val tabWidth = maxWidth / DmonDestination.entries.size
++            val position by animateDpAsState(tabWidth * selected.ordinal,
++                spring(dampingRatio = .79f, stiffness = Spring.StiffnessMediumLow), label = "Selected tab position")
++            Box(Modifier.offset(x = position).width(tabWidth).fillMaxHeight().padding(2.dp)
++                .background(colors.surfaceContainerHighest, capsule))
++            Row(Modifier.fillMaxSize().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
++                for (item in DmonDestination.entries) {
++                    val active = item == selected
++                    val label = stringResource(item.label)
++                    val ink by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant, label = "Tab icon")
++                    val source = remember { MutableInteractionSource() }
++                    val pressed by source.collectIsPressedAsState()
++                    val scale by animateFloatAsState(if (pressed) .92f else 1f, spring(.72f, 440f), label = "Tab press")
++                    val haptic = LocalHapticFeedback.current
++                    Column(
++                        modifier = Modifier.weight(1f).fillMaxHeight().clip(capsule)
++                            .selectable(active, interactionSource = source, indication = null, role = Role.Tab) {
++                                if (!active) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
++                                onSelect(item)
++                            }.graphicsLayer { scaleX = scale; scaleY = scale },
++                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
++                        horizontalAlignment = Alignment.CenterHorizontally,
++                    ) {
++                        Icon(painterResource(item.icon), null, Modifier.size(22.dp), tint = ink)
++                        Text(label, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
++                            color = if (active) colors.onSurface else colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                    }
++                }
++            }
++        }
++    }
++}
++
++@Composable
++internal fun DmonGlassCard(
++    modifier: Modifier = Modifier,
++    highlighted: Boolean = false,
++    onClick: (() -> Unit)? = null,
++    content: @Composable BoxScope.() -> Unit,
++) {
++    val colors = MaterialTheme.colorScheme
++    val source = remember { MutableInteractionSource() }
++    val pressed by source.collectIsPressedAsState()
++    val scale by animateFloatAsState(if (pressed) .975f else 1f, spring(.76f, 420f), label = "Card press")
++    val shape = RoundedCornerShape(if (highlighted) 28.dp else 20.dp)
++    val base = if (highlighted) colors.surfaceContainerHigh else colors.surfaceContainer
++    val border = colors.outlineVariant.copy(alpha = if (highlighted) .82f else .63f)
++    Box(
++        modifier.graphicsLayer { scaleX = scale; scaleY = scale }.clip(shape)
++            .background(base).border(1.dp, border, shape)
++            .then(if (onClick != null) Modifier.clickable(source, null, role = Role.Button, onClick = onClick) else Modifier),
++        content = content,
++    )
++}
++
++@Composable
++internal fun DmonDesktopArtwork(modifier: Modifier = Modifier, connected: Boolean) {
++    val colors = MaterialTheme.colorScheme
++    Canvas(modifier) {
++        val frame = Offset(size.width * .08f, size.height * .10f)
++        val frameSize = Size(size.width * .84f, size.height * .64f)
++        val screen = Offset(size.width * .11f, size.height * .14f)
++        val screenSize = Size(size.width * .78f, size.height * .56f)
++        drawRoundRect(colors.outlineVariant, frame, frameSize, CornerRadius(10f))
++        drawRoundRect(colors.background, screen, screenSize, CornerRadius(6f))
++        val stripe = Path().apply {
++            moveTo(screen.x, screen.y + screenSize.height * .81f)
++            lineTo(screen.x + screenSize.width, screen.y + screenSize.height * .19f)
++            lineTo(screen.x + screenSize.width, screen.y + screenSize.height * .42f)
++            lineTo(screen.x, screen.y + screenSize.height)
++            close()
++        }
++        drawPath(stripe, Brush.horizontalGradient(listOf(colors.primary.copy(alpha = .72f), colors.primary.copy(alpha = .23f))))
++        drawRoundRect(colors.outline, Offset(size.width * .45f, size.height * .74f), Size(size.width * .10f, size.height * .11f), CornerRadius(2f))
++        drawRoundRect(colors.outlineVariant, Offset(size.width * .32f, size.height * .84f), Size(size.width * .36f, size.height * .043f), CornerRadius(3f))
++        if (connected) {
++            val center = Offset(size.width / 2, size.height * .42f)
++            val radius = size.height * .117f
++            drawCircle(colors.primary, radius, center)
++            drawLine(colors.onPrimary, Offset(center.x - radius * .41f, center.y), Offset(center.x - radius * .08f, center.y + radius * .30f), radius * .18f, StrokeCap.Round)
++            drawLine(colors.onPrimary, Offset(center.x - radius * .08f, center.y + radius * .30f), Offset(center.x + radius * .46f, center.y - radius * .30f), radius * .18f, StrokeCap.Round)
++        }
++    }
++}
 diff --git a/src/main/java/org/kde/kdeconnect/ui/compose/KdeTheme.kt b/src/main/java/org/kde/kdeconnect/ui/compose/KdeTheme.kt
-index 622702f..1717b14 100644
+index 622702f..546d5fc 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/compose/KdeTheme.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/compose/KdeTheme.kt
-@@ -7,27 +7,25 @@
+@@ -7,27 +7,27 @@
  package org.kde.kdeconnect.ui.compose
  
  import android.content.Context
@@ -556,7 +989,8 @@ index 622702f..1717b14 100644
 +    val colorScheme = if (isSystemInDarkTheme()) {
 +        darkColorScheme(primary = Color(0xFFB7F44B), onPrimary = Color(0xFF192400),
 +            background = Color(0xFF0C0F13), surface = Color(0xFF0C0F13),
-+            surfaceContainer = Color(0xFF161C23), surfaceContainerHighest = Color(0xFF222A34),
++            surfaceContainer = Color(0xFF171C23), surfaceContainerHigh = Color(0xFF1B222B),
++            surfaceContainerHighest = Color(0xFF262F3A), outlineVariant = Color(0xFF2F3945),
 +            onSurface = Color(0xFFEDF1F6), onSurfaceVariant = Color(0xFFB4BECA))
      } else {
 -        when (isSystemInDarkTheme()) {
@@ -565,7 +999,8 @@ index 622702f..1717b14 100644
 -        }
 +        lightColorScheme(primary = Color(0xFF3B6200), onPrimary = Color.White,
 +            background = Color(0xFFF7F9F4), surface = Color(0xFFF7F9F4),
-+            surfaceContainer = Color(0xFFE9EFE4), surfaceContainerHighest = Color(0xFFDCE7D6),
++            surfaceContainer = Color(0xFFF0F2F0), surfaceContainerHigh = Color(0xFFE9ECE9),
++            surfaceContainerHighest = Color(0xFFE1E5E1), outlineVariant = Color(0xFFD0D8D0),
 +            onSurface = Color(0xFF18211A), onSurfaceVariant = Color(0xFF485549))
      }
      MaterialTheme(
@@ -584,160 +1019,391 @@ index 4d3c057..682cac4 100644
      navIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
      navIconDescription: String = "",
 diff --git a/src/main/java/org/kde/kdeconnect/ui/compose/screen/device/PluginsScreen.kt b/src/main/java/org/kde/kdeconnect/ui/compose/screen/device/PluginsScreen.kt
-index 9a2e94e..374455e 100644
+index 9a2e94e..2d7de5d 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/compose/screen/device/PluginsScreen.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/compose/screen/device/PluginsScreen.kt
-@@ -7,6 +7,13 @@
+@@ -7,22 +7,16 @@
  package org.kde.kdeconnect.ui.compose.screen.device
  
  import androidx.compose.foundation.clickable
-+import androidx.compose.foundation.layout.heightIn
-+import androidx.compose.foundation.layout.size
-+import androidx.compose.material.icons.Icons
-+import androidx.compose.material.icons.filled.CheckCircle
-+import androidx.compose.material3.CardDefaults
+-import androidx.compose.foundation.layout.Arrangement
+-import androidx.compose.foundation.layout.Column
+-import androidx.compose.foundation.layout.Row
+-import androidx.compose.foundation.layout.Spacer
+-import androidx.compose.foundation.layout.fillMaxSize
+-import androidx.compose.foundation.layout.fillMaxWidth
+-import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.*
+ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.verticalScroll
+-import androidx.compose.material3.Card
+-import androidx.compose.material3.ExperimentalMaterial3Api
+ import androidx.compose.material3.Icon
+ import androidx.compose.material3.MaterialTheme
 +import androidx.compose.material3.OutlinedButton
+ import androidx.compose.material3.Surface
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
 +import androidx.compose.ui.Alignment
- import androidx.compose.foundation.layout.Arrangement
- import androidx.compose.foundation.layout.Column
- import androidx.compose.foundation.layout.Row
-@@ -48,6 +55,9 @@ import org.kde.kdeconnect_tp.R
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalResources
+@@ -32,22 +26,25 @@ import androidx.compose.ui.semantics.Role
+ import androidx.compose.ui.semantics.heading
+ import androidx.compose.ui.semantics.role
+ import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+-import androidx.compose.ui.unit.sp
+-import org.kde.kdeconnect.extensions.safeDrawingBottomPadding
+ import org.kde.kdeconnect.plugins.Plugin
+ import org.kde.kdeconnect.plugins.clipboard.ClipboardPlugin
+ import org.kde.kdeconnect.plugins.mpris.MprisPlugin
+ import org.kde.kdeconnect.plugins.ping.PingPlugin
+ import org.kde.kdeconnect.plugins.presenter.PresenterPlugin
+ import org.kde.kdeconnect.plugins.runcommand.RunCommandPlugin
++import org.kde.kdeconnect.ui.compose.DmonDesktopArtwork
++import org.kde.kdeconnect.ui.compose.DmonGlassCard
+ import org.kde.kdeconnect.ui.compose.KdeTheme
+ import org.kde.kdeconnect.ui.compose.components.KdeThemePreviews
+ import org.kde.kdeconnect_tp.R
  
  @Composable
  fun PluginsScreen(
 +    deviceName: String,
 +    onPermissions: () -> Unit,
-+    onHistory: () -> Unit,
      pluginsWithButtons: List<Plugin.PluginUiButton>,
      pluginsNeedPermissions: List<Plugin>,
      pluginsNeedOptionalPermissions: List<Plugin>,
-@@ -56,6 +66,9 @@ fun PluginsScreen(
+@@ -56,6 +53,8 @@ fun PluginsScreen(
      actionNeedOptionalPermissions: (plugin: Plugin) -> Unit,
  ) {
      PluginsScreenContent(
 +        deviceName = deviceName,
 +        onPermissions = onPermissions,
-+        onHistory = onHistory,
          pluginsWithButtons = pluginsWithButtons,
          pluginsNeedPermissions = pluginsNeedPermissions,
          pluginsNeedOptionalPermissions = pluginsNeedOptionalPermissions,
-@@ -67,6 +80,9 @@ fun PluginsScreen(
+@@ -67,6 +66,8 @@ fun PluginsScreen(
  
  @Composable
  private fun PluginsScreenContent(
 +    deviceName: String,
 +    onPermissions: () -> Unit,
-+    onHistory: () -> Unit,
      pluginsWithButtons: List<Plugin.PluginUiButton>,
      pluginsNeedPermissions: List<Plugin>,
      pluginsNeedOptionalPermissions: List<Plugin>,
-@@ -83,6 +99,20 @@ private fun PluginsScreenContent(
+@@ -74,23 +75,35 @@ private fun PluginsScreenContent(
+     actionNeedPermissions: (plugin: Plugin) -> Unit,
+     actionNeedOptionalPermissions: (plugin: Plugin) -> Unit,
+ ) {
+-    val bottomPadding = safeDrawingBottomPadding().calculateBottomPadding()
+-
+     Surface(modifier = Modifier.fillMaxSize()) {
+         Column(
+             modifier = Modifier
+                 .fillMaxSize()
                  .verticalScroll(state = rememberScrollState())
-                 .padding(top = 16.dp, bottom = bottomPadding)
+-                .padding(top = 16.dp, bottom = bottomPadding)
++                .padding(horizontal = 16.dp, vertical = 12.dp)
          ) {
-+            Card(
-+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-+            ) {
+-            val numColumns = LocalResources.current.getInteger(R.integer.plugins_columns)
+-
+-            PluginButtons(
+-                buttons = pluginsWithButtons,
+-                numColumns = numColumns,
+-                onButtonClick = onButtonClick
+-            )
+-            Spacer(modifier = Modifier.padding(vertical = 6.dp))
++            DmonGlassCard(Modifier.fillMaxWidth(), highlighted = true) {
 +                Column(
-+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
++                    modifier = Modifier.fillMaxWidth().padding(18.dp),
 +                    horizontalAlignment = Alignment.CenterHorizontally,
-+                    verticalArrangement = Arrangement.spacedBy(6.dp),
++                    verticalArrangement = Arrangement.spacedBy(5.dp),
 +                ) {
-+                    Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
-+                    Text(deviceName, style = MaterialTheme.typography.titleLarge)
-+                    Text(stringResource(R.string.dmon_connected), color = MaterialTheme.colorScheme.primary)
++                    DmonDesktopArtwork(Modifier.size(width = 123.dp, height = 75.dp), connected = true)
++                    Text(deviceName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
++                    Text(stringResource(R.string.dmon_connected), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
 +                }
 +            }
-             val numColumns = LocalResources.current.getInteger(R.integer.plugins_columns)
- 
-             PluginButtons(
-@@ -90,7 +120,15 @@ private fun PluginsScreenContent(
-                 numColumns = numColumns,
-                 onButtonClick = onButtonClick
-             )
--            Spacer(modifier = Modifier.padding(vertical = 6.dp))
-+            if (pluginsWithButtons.isEmpty()) {
-+                Text(stringResource(R.string.dmon_dashboard_hint), modifier = Modifier.padding(16.dp))
++            Spacer(Modifier.height(13.dp))
++            if (pluginsWithButtons.isNotEmpty()) {
++                Text(stringResource(R.string.dmon_quick_actions), style = MaterialTheme.typography.titleSmall,
++                    modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
++                PluginButtons(pluginsWithButtons, LocalResources.current.getInteger(R.integer.plugins_columns), onButtonClick)
++            } else {
++                Text(stringResource(R.string.dmon_dashboard_hint), modifier = Modifier.padding(vertical = 8.dp))
 +            }
-+            OutlinedButton(onClick = onPermissions, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
++            OutlinedButton(onClick = onPermissions, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
 +                Text(stringResource(R.string.dmon_permissions))
-+            }
-+            OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-+                Text(stringResource(R.string.dmon_transfer_history))
 +            }
              if (pluginsNeedPermissions.isNotEmpty()) {
                  PluginsWithoutPermissions(
                      title = stringResource(id = R.string.plugins_need_permission),
-@@ -153,23 +191,25 @@ private fun PluginButton(
+@@ -116,7 +129,7 @@ private fun PluginButtons(
+     numColumns: Int,
+     onButtonClick: (Plugin.PluginUiButton) -> Unit
  ) {
-     Card(
-         shape = MaterialTheme.shapes.medium,
+-    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
++    Column {
+         val buttonIter = buttons.iterator()
+ 
+         while (buttonIter.hasNext()) {
+@@ -144,34 +157,20 @@ private fun PluginButtons(
+     }
+ }
+ 
+-@OptIn(ExperimentalMaterial3Api::class)
+ @Composable
+ private fun PluginButton(
+     button: Plugin.PluginUiButton,
+     modifier: Modifier,
+     onClick: () -> Unit
+ ) {
+-    Card(
+-        shape = MaterialTheme.shapes.medium,
 -        modifier = modifier.semantics { role = Role.Button },
-+        modifier = modifier.heightIn(min = 82.dp).semantics { role = Role.Button },
-+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-         onClick = onClick
-     ) {
+-        onClick = onClick
+-    ) {
++    DmonGlassCard(modifier.heightIn(min = 76.dp), onClick = onClick) {
          Column(
 -            verticalArrangement = Arrangement.spacedBy(10.dp),
 -            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-+            verticalArrangement = Arrangement.spacedBy(6.dp),
++            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
 +            horizontalAlignment = Alignment.CenterHorizontally,
-+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp)
++            modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 8.dp, vertical = 9.dp),
          ) {
-             Icon(
-                 painter = painterResource(id = button.iconRes),
+-            Icon(
+-                painter = painterResource(id = button.iconRes),
 -                modifier = Modifier.padding(top = 12.dp),
-+                tint = MaterialTheme.colorScheme.primary,
-+                modifier = Modifier.size(23.dp),
-                 contentDescription = null
-             )
-             Text(
-                 text = button.name,
-                 maxLines = 2,
+-                contentDescription = null
+-            )
+-            Text(
+-                text = button.name,
+-                maxLines = 2,
 -                minLines = 2,
 -                fontSize = 18.sp,
-+                fontSize = 14.sp,
-                 overflow = TextOverflow.Ellipsis
-             )
+-                overflow = TextOverflow.Ellipsis
+-            )
++            Icon(painterResource(button.iconRes), null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
++            Text(button.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
          }
-@@ -215,6 +255,9 @@ private fun PluginsScreenPreview() {
+     }
+ }
+@@ -215,6 +214,8 @@ private fun PluginsScreenPreview() {
          val pluginsWithoutOptionalPermissions = listOf(mprisPlugin, presenterPlugin)
  
          PluginsScreenContent(
 +            deviceName = "Desktop",
 +            onPermissions = {},
-+            onHistory = {},
              pluginsWithButtons = pluginsWithButtons.flatMap { plugin -> plugin.getUiButtons() },
              pluginsNeedPermissions = pluginsWithoutPermissions,
              pluginsNeedOptionalPermissions = pluginsWithoutOptionalPermissions,
 diff --git a/src/main/java/org/kde/kdeconnect/ui/compose/screen/pairing/PairingScreen.kt b/src/main/java/org/kde/kdeconnect/ui/compose/screen/pairing/PairingScreen.kt
-index 3e7c840..25f7a55 100644
+index 3e7c840..ec415e4 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/compose/screen/pairing/PairingScreen.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/compose/screen/pairing/PairingScreen.kt
-@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyListState
+@@ -25,6 +25,11 @@ import androidx.compose.foundation.lazy.LazyListState
  import androidx.compose.foundation.lazy.itemsIndexed
  import androidx.compose.foundation.lazy.rememberLazyListState
  import androidx.compose.material3.MaterialTheme
 +import androidx.compose.material3.Text
++import androidx.compose.material3.Button
++import androidx.compose.ui.text.font.FontWeight
++import org.kde.kdeconnect.ui.compose.DmonDesktopArtwork
++import org.kde.kdeconnect.ui.compose.DmonGlassCard
  import androidx.compose.material3.pulltorefresh.PullToRefreshBox
  import androidx.compose.material3.pulltorefresh.PullToRefreshState
  import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-@@ -99,6 +100,14 @@ private fun PairingScreenContent(
+@@ -99,6 +104,17 @@ private fun PairingScreenContent(
              contentPadding = safeDrawingBottomPadding(),
              state = lazyListState
          ) {
 +            item {
-+                Text(
-+                    stringResource(R.string.dmon_tagline),
-+                    style = MaterialTheme.typography.titleMedium,
-+                    color = MaterialTheme.colorScheme.primary,
-+                    modifier = Modifier.padding(12.dp),
-+                )
++                DmonGlassCard(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp), highlighted = true) {
++                    Column(Modifier.fillMaxWidth().padding(17.dp), horizontalAlignment = Alignment.CenterHorizontally) {
++                        DmonDesktopArtwork(Modifier.size(width = 132.dp, height = 78.dp), connected = false)
++                        Text(stringResource(R.string.dmon_tagline), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
++                        Button(onClick = onRefresh, modifier = Modifier.padding(top = 10.dp), enabled = !uiState.isRefreshing) {
++                            Text(stringResource(R.string.dmon_find_desktop))
++                        }
++                    }
++                }
 +            }
              // Explanations
              item {
                  PairingExplanations(
+diff --git a/src/main/res/drawable/dmon_ic_bell.xml b/src/main/res/drawable/dmon_ic_bell.xml
+new file mode 100644
+index 0000000..8dd4531
+--- /dev/null
++++ b/src/main/res/drawable/dmon_ic_bell.xml
+@@ -0,0 +1,3 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:pathData="M5,17 L19,17 L17,14 L17,9 A5,5 0,0 0,7 9 L7,14 Z M10,20 Q12,22 14,20" android:strokeColor="#FFFFFF" android:strokeWidth="1.7" android:strokeLineCap="round" android:strokeLineJoin="round" />
++</vector>
+diff --git a/src/main/res/drawable/dmon_ic_transfer.xml b/src/main/res/drawable/dmon_ic_transfer.xml
+new file mode 100644
+index 0000000..b84c27b
+--- /dev/null
++++ b/src/main/res/drawable/dmon_ic_transfer.xml
+@@ -0,0 +1,3 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:pathData="M4,8 L20,8 M16,4 L20,8 L16,12 M20,16 L4,16 M8,12 L4,16 L8,20" android:strokeColor="#FFFFFF" android:strokeWidth="1.7" android:strokeLineCap="round" android:strokeLineJoin="round" />
++</vector>
+diff --git a/src/main/res/drawable/dmon_touch_surface.xml b/src/main/res/drawable/dmon_touch_surface.xml
+new file mode 100644
+index 0000000..ded5d06
+--- /dev/null
++++ b/src/main/res/drawable/dmon_touch_surface.xml
+@@ -0,0 +1,5 @@
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <corners android:radius="25dp" />
++    <gradient android:angle="270" android:startColor="?attr/colorSurfaceContainerHigh" android:endColor="?attr/colorSurfaceContainer" />
++    <stroke android:width="1dp" android:color="?attr/colorOutlineVariant" />
++</shape>
+diff --git a/src/main/res/layout-w820dp/activity_main.xml b/src/main/res/layout-w820dp/activity_main.xml
+index b673f43..2a39c17 100644
+--- a/src/main/res/layout-w820dp/activity_main.xml
++++ b/src/main/res/layout-w820dp/activity_main.xml
+@@ -27,5 +27,10 @@
+             android:layout_height="match_parent"
+             app:layout_behavior="@string/appbar_scrolling_view_behavior"/>
+ 
++        <androidx.compose.ui.platform.ComposeView
++            android:id="@+id/dmon_dock"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_gravity="bottom" />
+     </androidx.coordinatorlayout.widget.CoordinatorLayout>
+ </LinearLayout>
+diff --git a/src/main/res/layout/activity_main.xml b/src/main/res/layout/activity_main.xml
+index ae320fa..5dffb90 100644
+--- a/src/main/res/layout/activity_main.xml
++++ b/src/main/res/layout/activity_main.xml
+@@ -30,6 +30,12 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+             app:layout_behavior="@string/appbar_scrolling_view_behavior"
+             />
+ 
++        <androidx.compose.ui.platform.ComposeView
++            android:id="@+id/dmon_dock"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_gravity="bottom" />
++
+     </androidx.coordinatorlayout.widget.CoordinatorLayout>
+ 
+     <com.google.android.material.navigation.NavigationView
+diff --git a/src/main/res/layout/activity_mousepad.xml b/src/main/res/layout/activity_mousepad.xml
+index 5b45e54..151e05a 100644
+--- a/src/main/res/layout/activity_mousepad.xml
++++ b/src/main/res/layout/activity_mousepad.xml
+@@ -24,16 +24,44 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+         android:orientation="vertical"
+         app:layout_behavior="@string/appbar_scrolling_view_behavior">
+ 
+-        <TextView
+-            android:id="@+id/mousepad_info"
+-            style="@android:style/TextAppearance.Medium"
++        <FrameLayout
+             android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:layout_centerInParent="true"
+-            android:gravity="center"
+-            android:padding="12dip"
+-            android:importantForAccessibility="no"
+-            android:text="@string/mousepad_info" />
++            android:layout_height="match_parent"
++            android:layout_alignParentTop="true"
++            android:layout_above="@id/mouse_buttons"
++            android:layout_alignWithParentIfMissing="true"
++            android:layout_marginStart="16dp"
++            android:layout_marginEnd="16dp"
++            android:layout_marginTop="12dp"
++            android:layout_marginBottom="10dp"
++            android:background="@drawable/dmon_touch_surface">
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_gravity="center"
++                android:orientation="vertical"
++                android:gravity="center"
++                android:padding="18dp">
++
++                <ImageView
++                    android:layout_width="32dp"
++                    android:layout_height="32dp"
++                    android:src="@drawable/touchpad_plugin_action_24dp"
++                    android:importantForAccessibility="no"
++                    app:tint="?attr/colorPrimary" />
++
++                <TextView
++                    android:id="@+id/mousepad_info"
++                    style="@style/TextAppearance.Material3.BodyMedium"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:gravity="center"
++                    android:layout_marginTop="10dp"
++                    android:textColor="?attr/colorOnSurfaceVariant"
++                    android:text="@string/mousepad_info" />
++            </LinearLayout>
++        </FrameLayout>
+ 
+         <org.kde.kdeconnect.plugins.mousepad.KeyListenerView
+             android:id="@+id/keyListener"
+@@ -48,22 +76,27 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+                 android:id="@+id/mouse_buttons"
+                 android:layoutDirection="ltr"
+                 android:layout_width="match_parent"
+-                android:layout_height="70dp"
++                android:layout_height="60dp"
++                android:paddingStart="16dp"
++                android:paddingEnd="16dp"
++                android:paddingBottom="8dp"
+                 android:orientation="horizontal"
+                 android:layout_alignParentBottom="true">
+ 
+             <com.google.android.material.button.MaterialButton
+                     android:id="@+id/mouse_click_left"
+-                    android:layout_width="wrap_content"
++                    android:layout_width="0dp"
+                     android:layout_height="match_parent"
+                     android:contentDescription="@string/left_click"
+                     android:layout_weight="3"
+-                    app:icon="@drawable/left_click_48dp"
+-                    style="@style/KdeConnectButton.IconButton" />
++                    android:text="@string/left_click"
++                    android:textAllCaps="false"
++                    android:layout_marginEnd="4dp"
++                    style="@style/Widget.Material3.Button.TonalButton" />
+ 
+             <com.google.android.material.button.MaterialButton
+                     android:id="@+id/mouse_click_middle"
+-                    android:layout_width="wrap_content"
++                    android:layout_width="0dp"
+                     android:contentDescription="@string/middle_click"
+                     android:layout_height="match_parent"
+                     android:layout_weight="1"
+@@ -71,12 +104,14 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+ 
+             <com.google.android.material.button.MaterialButton
+                     android:id="@+id/mouse_click_right"
+-                    android:layout_width="wrap_content"
++                    android:layout_width="0dp"
+                     android:contentDescription="@string/right_click"
+                     android:layout_height="match_parent"
+                     android:layout_weight="3"
+-                    app:icon="@drawable/right_click_48dp"
+-                    style="@style/KdeConnectButton.IconButton" />
++                    android:text="@string/right_click"
++                    android:textAllCaps="false"
++                    android:layout_marginStart="4dp"
++                    style="@style/Widget.Material3.Button.TonalButton" />
+ 
+         </LinearLayout>
+     </RelativeLayout>
 diff --git a/src/main/res/layout/nav_header.xml b/src/main/res/layout/nav_header.xml
 index bc1a7db..d46918a 100644
 --- a/src/main/res/layout/nav_header.xml
@@ -751,16 +1417,47 @@ index bc1a7db..d46918a 100644
                  android:textAppearance="?attr/textAppearanceHeadline6" />
  
              <TextView
+diff --git a/src/main/res/values-night/dmon_colors.xml b/src/main/res/values-night/dmon_colors.xml
+new file mode 100644
+index 0000000..90584ea
+--- /dev/null
++++ b/src/main/res/values-night/dmon_colors.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <color name="dmon_window">#0C0F13</color>
++    <color name="dmon_toolbar">#0C0F13</color>
++</resources>
+diff --git a/src/main/res/values/dmon_colors.xml b/src/main/res/values/dmon_colors.xml
+new file mode 100644
+index 0000000..ce416de
+--- /dev/null
++++ b/src/main/res/values/dmon_colors.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <color name="dmon_window">#F7F9F4</color>
++    <color name="dmon_toolbar">#F7F9F4</color>
++</resources>
 diff --git a/src/main/res/values/strings.xml b/src/main/res/values/strings.xml
-index d7095b8..70a9c1c 100644
+index d7095b8..c89a021 100644
 --- a/src/main/res/values/strings.xml
 +++ b/src/main/res/values/strings.xml
-@@ -14,6 +14,20 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+@@ -14,6 +14,31 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
          We really appreciate your translations, but make sure to submit them by working with the proper team!
    -->
      <string name="kde_connect">KDE Connect</string>
 +    <string name="dmon_name" translatable="false">Dmon Plus</string>
 +    <string name="dmon_tagline" translatable="false">Beyond your desktop.</string>
++    <string name="dmon_nav_devices">Devices</string>
++    <string name="dmon_nav_transfers">Transfers</string>
++    <string name="dmon_nav_alerts">Alerts</string>
++    <string name="dmon_notification_settings">Notification access</string>
++    <string name="dmon_notification_explanation">Choose whether Android allows Dmon Plus to share notifications with your paired devices.</string>
++    <string name="dmon_notification_granted">Notification access granted</string>
++    <string name="dmon_notification_not_granted">Notification access off</string>
++    <string name="dmon_notification_open">Open Android settings</string>
++    <string name="dmon_no_paired_devices">Pair a desktop to share files and notifications.</string>
++    <string name="dmon_find_desktop">Discover nearby devices</string>
++    <string name="dmon_quick_actions">Quick actions</string>
 +    <string name="dmon_transfer_history">Transfer history</string>
 +    <string name="dmon_no_transfers">Completed transfers will appear here.</string>
 +    <string name="dmon_clear_history">Clear history</string>

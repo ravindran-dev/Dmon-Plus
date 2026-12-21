@@ -3,9 +3,10 @@ project(DmonPlus VERSION 0.1.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 find_package(Qt6 6.7 REQUIRED COMPONENTS Core Gui DBus Qml Quick QuickControls2 Concurrent Widgets Network)
 qt_standard_project_setup(REQUIRES 6.7)
-add_executable(dmon-plus desktop/main.cpp desktop/controller.cpp core/backend.cpp cli/cli.cpp)
+add_executable(dmon-plus desktop/main.cpp desktop/controller.cpp core/backend.cpp core/media.cpp cli/cli.cpp)
 qt_add_resources(dmon-plus interface PREFIX / FILES
-    desktop/Main.qml desktop/DmonButton.qml branding/dmon-plus.svg)
+    desktop/Main.qml desktop/DmonButton.qml desktop/DmonIcon.qml desktop/DeviceArtwork.qml
+    desktop/FeatureGate.qml desktop/DmonField.qml desktop/TransferRow.qml branding/dmon-plus.svg)
 target_compile_features(dmon-plus PRIVATE cxx_std_20)
 target_include_directories(dmon-plus PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dmon-plus PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::Widgets Qt6::Network)

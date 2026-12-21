@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Rectangle {
+    id: gate
+    required property var design
+    property string glyph: "lock"
+    required property string heading
+    required property string description
+    property string buttonText: ""
+    signal activated()
+
+    Layout.fillWidth: true
+    implicitHeight: contents.implicitHeight + 35
+    radius: design.radius
+    color: design.surface
+    RowLayout {
+        id: contents
+        anchors.fill: parent
+        anchors.margins: 17
+        spacing: 13
+        Rectangle {
+            Layout.preferredWidth: 42; Layout.preferredHeight: 42
+            Layout.alignment: Qt.AlignTop
+            radius: 11; color: gate.design.raised
+            DmonIcon { anchors.centerIn: parent; width: 21; height: 21; glyph: gate.glyph; ink: gate.design.accent }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { Layout.fillWidth: true; text: gate.heading; textFormat: Text.PlainText; wrapMode: Text.Wrap; font.bold: true; font.pixelSize: 15 }
+            Label { Layout.fillWidth: true; text: gate.description; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: gate.design.muted }
+            DmonButton {
+                visible: gate.buttonText !== ""
+                design: gate.design; text: gate.buttonText; variant: "outline"; glyph: "arrow"; alignLeft: true
+                onClicked: gate.activated()
+            }
+        }
+    }
+}
