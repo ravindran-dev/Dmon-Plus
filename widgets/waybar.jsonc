@@ -1,0 +1,8 @@
+{
+  "custom/dmon-plus": {
+    "exec": "/usr/bin/dmon-plus-widget",
+    "return-type": "json",
+    "interval": 15,
+    "on-click": "/usr/bin/dmon-plus"
+  }
+}

@@ -1,0 +1,37 @@
+--- a/rust/dmon-cli/src/main.rs
++++ b/rust/dmon-cli/src/main.rs
+@@ -51,6 +51,11 @@
+ 
+ #[derive(Subcommand)]
+ enum Cmd {
++    /// control Dmon Plus connected devices
++    Plus {
++        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
++        args: Vec<std::ffi::OsString>,
++    },
+     /// create config and render the active theme
+     Init,
+     /// show version, theme, compositor and running components
+@@ -309,7 +314,7 @@
+         let _ = Cli::command().print_help();
+         return;
+     };
+-    let needs_data = !matches!(command, Cmd::Ipc { .. } | Cmd::Update { .. } | Cmd::Uninstall);
++    let needs_data = !matches!(command, Cmd::Ipc { .. } | Cmd::Plus { .. } | Cmd::Update { .. } | Cmd::Uninstall);
+     if needs_data && !conf::data().join("branding/themes").is_dir() {
+         let data = conf::data().display();
+         out::fail(format!("Dmon data not found at {data} - install dmon-core (or run ./install-dmon.sh)"), 1);
+@@ -319,6 +324,13 @@
+ 
+ fn dispatch(command: Cmd) -> i32 {
+     match command {
++        Cmd::Plus { args } => match std::process::Command::new("dmon-plus-cli").args(args).status() {
++            Ok(status) => status.code().unwrap_or(1),
++            Err(error) => {
++                eprintln!("Could not start dmon-plus-cli. Install the dmon-plus package. ({error})");
++                1
++            }
++        },
+         Cmd::Init => desktop::init(),
+         Cmd::Status { json } => desktop::status(json),
+         Cmd::Doctor { json } => desktop::doctor(json),

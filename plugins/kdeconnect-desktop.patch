@@ -1,0 +1,486 @@
+diff --git a/core/daemon.h b/core/daemon.h
+index 6864bf7..70e6017 100644
+--- a/core/daemon.h
++++ b/core/daemon.h
+@@ -50,6 +50,7 @@ public:
+     void setCustomDevices(const QStringList &addresses);
+ 
+     Q_SCRIPTABLE QString selfId() const;
++    Q_SCRIPTABLE int dmonPlusBackendVersion() const { return 1; }
+ 
+ public Q_SLOTS:
+     Q_SCRIPTABLE void forceOnNetworkChange();
+diff --git a/core/device.cpp b/core/device.cpp
+index e502be9..fdd05d8 100644
+--- a/core/device.cpp
++++ b/core/device.cpp
+@@ -468,16 +468,23 @@ void Device::setPluginEnabled(const QString &pluginName, bool enabled)
+ 
+     const QString enabledKey = pluginName + QStringLiteral("Enabled");
+     pluginStates.writeEntry(enabledKey, enabled);
++    pluginStates.sync();
+     reloadPlugins();
+ }
+ 
+ bool Device::isPluginEnabled(const QString &pluginName) const
+ {
++    static const QSet<QString> defaults{QStringLiteral("kdeconnect_battery"), QStringLiteral("kdeconnect_connectivity_report"), QStringLiteral("kdeconnect_ping")};
++    static const QSet<QString> optIn{QStringLiteral("kdeconnect_share"), QStringLiteral("kdeconnect_clipboard"),
++        QStringLiteral("kdeconnect_findmyphone"), QStringLiteral("kdeconnect_findthisdevice"),
++        QStringLiteral("kdeconnect_notifications"), QStringLiteral("kdeconnect_mpriscontrol"),
++        QStringLiteral("kdeconnect_mprisremote"), QStringLiteral("kdeconnect_sftp"), QStringLiteral("kdeconnect_sms")};
++    if (!defaults.contains(pluginName) && !optIn.contains(pluginName)) {
++        return false;
++    }
+     const QString enabledKey = pluginName + QStringLiteral("Enabled");
+     KConfigGroup pluginStates = KSharedConfig::openConfig(pluginsConfigFile())->group(QStringLiteral("Plugins"));
+-
+-    return (pluginStates.hasKey(enabledKey) ? pluginStates.readEntry(enabledKey, false)
+-                                            : PluginLoader::instance()->getPluginInfo(pluginName).isEnabledByDefault());
++    return pluginStates.readEntry(enabledKey, defaults.contains(pluginName));
+ }
+ 
+ QString Device::encryptionInfo() const
+diff --git a/plugins/clipboard/clipboardplugin.cpp b/plugins/clipboard/clipboardplugin.cpp
+index a33430c..bb88a63 100644
+--- a/plugins/clipboard/clipboardplugin.cpp
++++ b/plugins/clipboard/clipboardplugin.cpp
+@@ -64,8 +64,8 @@ void ClipboardPlugin::clipboardChanged(const QVariant &content, ClipboardListene
+ 
+ void ClipboardPlugin::configChanged()
+ {
+-    autoShare = config()->getBool(QStringLiteral("autoShare"), config()->getBool(QStringLiteral("sendUnknown"), true));
+-    sharePasswords = config()->getBool(QStringLiteral("sendPassword"), true);
++    autoShare = config()->getBool(QStringLiteral("autoShare"), false);
++    sharePasswords = false;
+     Q_EMIT autoShareDisabledChanged(isAutoShareDisabled());
+ }
+ 
+@@ -155,35 +155,9 @@ void ClipboardPlugin::sendConnectPacket()
+ void ClipboardPlugin::receivePacket(const NetworkPacket &np)
+ {
+     if (np.type() == PACKET_TYPE_CLIPBOARD_FILE) {
+-        if (np.hasPayload() && np.has(QStringLiteral("filename"))) {
+-            QTemporaryDir tmpDir;
+-            tmpDir.setAutoRemove(false);
+-
+-            const auto filename = np.get<QString>(QStringLiteral("filename"));
+-            const QString filePath = QDir::cleanPath(tmpDir.filePath(filename));
+-            if (!filePath.startsWith(tmpDir.path() + QStringLiteral("/"))) {
+-                qCWarning(KDECONNECT_PLUGIN_CLIPBOARD) << "Directory traversal detected";
+-                return;
+-            }
+-            const QUrl destination = QUrl::fromLocalFile(filePath);
+-
+-            FileTransferJob *job = np.createPayloadTransferJob(destination);
+-            job->setProperty("destUrl", destination.toString());
+-            job->setProperty("immediateProgressReporting", true);
+-
+-            connect(job, &KJob::result, this, [](KJob *job) -> void {
+-                ClipboardListener::instance()->setFile(job);
+-            });
+-
+-            job->start();
+-        } else {
+-            qCWarning(KDECONNECT_PLUGIN_CLIPBOARD) << "Ignoring file without payload or filename";
+-        }
+-
+         return;
+     }
+-
+-    QString content = np.get<QString>(QStringLiteral("content"));
++    const auto content = np.get<QString>(QStringLiteral("content"));
+     if (np.type() == PACKET_TYPE_CLIPBOARD) {
+         ClipboardListener::instance()->setText(content);
+     } else if (np.type() == PACKET_TYPE_CLIPBOARD_CONNECT) {
+diff --git a/plugins/notifications/notification.cpp b/plugins/notifications/notification.cpp
+index f6843f5..a173a3b 100644
+--- a/plugins/notifications/notification.cpp
++++ b/plugins/notifications/notification.cpp
+@@ -79,68 +79,12 @@ void Notification::createKNotification(const NetworkPacket &np)
+                                 true); // This means the notification won't be deleted automatically, but only with KNotifications 5.81
+     }
+ 
+-    const bool supportsMarkup = NotificationServerInfo::instance().supportedHints().testFlag(NotificationServerInfo::BODY_MARKUP);
+-
+-    QString ticker = m_ticker;
+-    QString title = m_title;
+-    QString text = isConversation() ? getConversationMessages(supportsMarkup) : m_text;
+-
+-    if (supportsMarkup) {
+-        ticker = ticker.toHtmlEscaped();
+-        title = title.toHtmlEscaped();
+-        if (!isConversation()) {
+-            // getConversationMessages() already produces escaped text for conversations
+-            text = text.toHtmlEscaped();
+-        }
+-    }
+-
+-    if (NotificationServerInfo::instance().supportedHints().testFlag(NotificationServerInfo::X_KDE_DISPLAY_APPNAME)) {
+-        m_notification->setTitle(m_title);
+-        m_notification->setText(text);
+-        m_notification->setHint(QStringLiteral("x-kde-display-appname"), m_appName);
+-    } else {
+-        m_notification->setTitle(m_appName);
+-
+-        if (title.isEmpty() && text.isEmpty()) {
+-            m_notification->setText(ticker);
+-        } else if (m_appName == m_title || title.isEmpty()) {
+-            m_notification->setText(text);
+-        } else if (text.isEmpty()) {
+-            m_notification->setText(title);
+-        } else {
+-            m_notification->setText(title + QStringLiteral(": ") + text);
+-        }
+-    }
+-
+-    m_notification->setHint(QStringLiteral("x-kde-origin-name"), m_device->name());
+-    // Mark this notification so sendnotifications can filter it out and not echo it back to the device
++    // Keep message contents and reply fields in the active notification object only.
++    m_notification->setTitle(i18n("Phone notification"));
++    m_notification->setText(i18n("Open Dmon Plus to view it."));
+     m_notification->setHint(QStringLiteral("x-kdeconnect-source-device"), m_device->name());
+-
+-    if (!m_requestReplyId.isEmpty()) {
+-        auto replyAction = std::make_unique<KNotificationReplyAction>(i18nc("@action:button", "Reply"));
+-
+-        if (isGroupConversation()) {
+-            replyAction->setPlaceholderText(i18nc("@info:placeholder %1 is the name of a group chat", "Reply in %1…", m_groupName));
+-        } else {
+-            replyAction->setPlaceholderText(i18nc("@info:placeholder", "Reply to %1…", isConversation() ? m_title : m_appName));
+-        }
+-
+-        replyAction->setFallbackBehavior(KNotificationReplyAction::FallbackBehavior::UseRegularAction);
+-        QObject::connect(replyAction.get(), &KNotificationReplyAction::replied, this, &Notification::replied);
+-        QObject::connect(replyAction.get(), &KNotificationReplyAction::activated, this, &Notification::reply);
+-        m_notification->setReplyAction(std::move(replyAction));
+-    } else {
+-        m_notification->setReplyAction({});
+-    }
+-
++    m_notification->setReplyAction({});
+     m_notification->clearActions();
+-    for (const QString &actionId : std::as_const(m_actions)) {
+-        KNotificationAction *action = m_notification->addAction(actionId);
+-
+-        connect(action, &KNotificationAction::activated, this, [this, actionId] {
+-            Q_EMIT actionTriggered(m_internalId, actionId);
+-        });
+-    }
+ 
+     m_notification->setPixmap({});
+     if (!m_hasIcon) {
+diff --git a/plugins/share/CMakeLists.txt b/plugins/share/CMakeLists.txt
+index efcce8c..7f816d1 100644
+--- a/plugins/share/CMakeLists.txt
++++ b/plugins/share/CMakeLists.txt
+@@ -2,6 +2,7 @@ kdeconnect_add_plugin(kdeconnect_share SOURCES shareplugin.cpp)
+ target_link_libraries(kdeconnect_share
+     kdeconnectcore
+     Qt::DBus
++    Qt::Network
+     KF6::Notifications
+     KF6::I18n
+     KF6::GuiAddons
+diff --git a/plugins/share/shareplugin.cpp b/plugins/share/shareplugin.cpp
+index 0559be7..86d98c8 100644
+--- a/plugins/share/shareplugin.cpp
++++ b/plugins/share/shareplugin.cpp
+@@ -14,6 +14,16 @@
+ #include <QProcess>
+ #include <QStandardPaths>
+ #include <QTemporaryFile>
++#include <QTemporaryDir>
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QLocalSocket>
++#include <QSaveFile>
++#include <memory>
++#include <algorithm>
++#include <QCoreApplication>
++#include <KFileUtils>
+ 
+ #include <KApplicationTrader>
+ #include <KIO/Job>
+@@ -67,10 +77,86 @@ QUrl SharePlugin::getFileDestination(const QString filename) const
+     return QUrl::fromLocalFile(filePath);
+ }
+ 
+-static QString cleanFilename(const QString &filename)
++static bool validFilename(const QString &name)
+ {
+-    int idx = filename.lastIndexOf(QLatin1Char('/'));
+-    return idx >= 0 ? filename.mid(idx + 1) : filename;
++    return !name.trimmed().isEmpty() && name != QStringLiteral(".") && name != QStringLiteral("..")
++        && !name.contains(QLatin1Char('/')) && !name.contains(QLatin1Char('\\'))
++        && std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
++}
++
++QString SharePlugin::receiveDirectory() const
++{
++    return destinationDir().toLocalFile();
++}
++
++bool SharePlugin::setDestination(const QString &directory)
++{
++    const QFileInfo info(directory);
++    if (!info.isAbsolute() || !info.isDir() || !info.isWritable()) {
++        return false;
++    }
++    config()->set(QStringLiteral("incoming_path"), info.canonicalFilePath());
++    return true;
++}
++
++static QJsonObject pulse(const QString &method, const QJsonObject &params)
++{
++    auto path = qEnvironmentVariable("DMON_CORE_SOCKET");
++    if (path.isEmpty()) {
++        path = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + QStringLiteral("/dmon/core.sock");
++    }
++    if (!QFileInfo::exists(path)) {
++        return {};
++    }
++    auto *socket = new QLocalSocket(QCoreApplication::instance());
++    const auto request = QJsonDocument(QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("method"), method},
++        {QStringLiteral("params"), params}}).toJson(QJsonDocument::Compact) + '\n';
++    if (method == QStringLiteral("task.begin")) {
++        socket->connectToServer(path);
++        if (!socket->waitForConnected(30)) {
++            socket->deleteLater();
++            return {};
++        }
++        socket->write(request);
++        socket->flush();
++        if (!socket->canReadLine()) {
++            socket->waitForReadyRead(30);
++        }
++        const auto reply = QJsonDocument::fromJson(socket->readLine()).object();
++        socket->deleteLater();
++        return reply.value(QStringLiteral("result")).toObject();
++    }
++    QObject::connect(socket, &QLocalSocket::connected, socket, [socket, request] {
++        socket->write(request);
++        socket->disconnectFromServer();
++    });
++    QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
++    QObject::connect(socket, &QLocalSocket::errorOccurred, socket, &QObject::deleteLater);
++    socket->connectToServer(path);
++    return {};
++}
++
++static void recordTransfer(const QString &name, const QString &device, const QString &state, qint64 bytes)
++{
++    const auto directory = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + QStringLiteral("/dmon-plus");
++    if (!QDir().mkpath(directory)) {
++        return;
++    }
++    const auto path = directory + QStringLiteral("/transfers.json");
++    QFile previous(path);
++    auto history = previous.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(previous.read(1024 * 1024)).array() : QJsonArray{};
++    history.prepend(QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("device"), device},
++        {QStringLiteral("state"), state}, {QStringLiteral("direction"), QStringLiteral("received")},
++        {QStringLiteral("bytes"), bytes}, {QStringLiteral("at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
++    while (history.size() > 100) {
++        history.removeLast();
++    }
++    QSaveFile file(path);
++    if (file.open(QIODevice::WriteOnly)) {
++        file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
++        file.write(QJsonDocument(history).toJson(QJsonDocument::Compact));
++        file.commit();
++    }
+ }
+ 
+ void SharePlugin::setDateModified(const QUrl &destination, const qint64 timestamp)
+@@ -99,64 +185,39 @@ void SharePlugin::setDateCreated(const QUrl &destination, const qint64 timestamp
+ 
+ void SharePlugin::receivePacket(const NetworkPacket &np)
+ {
+-    /*
+-        //TODO: Write a test like this
+-        if (np.type() == PACKET_TYPE_PING) {
+-
+-            qCDebug(KDECONNECT_PLUGIN_SHARE) << "sending file" << (QDesktopServices::storageLocation(QDesktopServices::HomeLocation) + "/.bashrc");
+-
+-            NetworkPacket out(PACKET_TYPE_SHARE_REQUEST);
+-            out.set("filename", mDestinationDir + "itworks.txt");
+-            AutoClosingQFile* file = new AutoClosingQFile(QDesktopServices::storageLocation(QDesktopServices::HomeLocation) + "/.bashrc"); //Test file to
+-       transfer
+-
+-            out.setPayload(file, file->size());
+-
+-            device()->sendPacket(out);
+-
+-        }
+-    */
+-
+-    qCDebug(KDECONNECT_PLUGIN_SHARE) << "File transfer";
+-
+     if (np.hasPayload() || np.has(QStringLiteral("filename"))) {
+         //         qCDebug(KDECONNECT_PLUGIN_SHARE) << "receiving file" << filename << "in" << dir << "into" << destination;
+-        const QString filename = cleanFilename(np.get<QString>(QStringLiteral("filename"), QString::number(QDateTime::currentMSecsSinceEpoch())));
++        const QString filename = np.get<QString>(QStringLiteral("filename"));
++        if (!validFilename(filename)) {
++            return;
++        }
+         const QUrl destination = getFileDestination(filename);
+-        if (destination.isEmpty()) {
++        if (!destination.isLocalFile()) {
++            return;
++        }
++        const qint64 dateCreated = np.get<qint64>(QStringLiteral("creationTime"), 0);
++        const qint64 dateModified = np.get<qint64>(QStringLiteral("lastModified"), 0);
++        auto staging = std::make_shared<QTemporaryDir>(QFileInfo(destination.toLocalFile()).path() + QStringLiteral("/.dmon-plus-XXXXXX"));
++        if (!staging->isValid()) {
+             return;
+         }
+-        const qint64 dateCreated = np.get<qint64>(QStringLiteral("creationTime"), QDateTime::currentMSecsSinceEpoch());
+-        const qint64 dateModified = np.get<qint64>(QStringLiteral("lastModified"), QDateTime::currentMSecsSinceEpoch());
+-        const bool open = np.get<bool>(QStringLiteral("open"), false);
+-
+-        // Every incoming file (even ones with no payload, like empty files) goes through the same
+-        // composite job so it gets counted, auto-renamed and timestamped like any other file.
+         if (!m_compositeJob) {
+             m_compositeJob = new CompositeFileTransferJob(device(), this);
+             m_compositeJob->setProperty("destUrl", destinationDir().toString());
+             m_compositeJob->setProperty("immediateProgressReporting", true);
+             Daemon::instance()->jobTracker()->registerJob(m_compositeJob);
+         }
+-
+-        FileTransferJob *job = np.createPayloadTransferJob(destination);
++        FileTransferJob *job = np.createPayloadTransferJob(QUrl::fromLocalFile(staging->filePath(QStringLiteral("payload"))));
+         job->setOriginName(device()->name() + QStringLiteral(": ") + filename);
+-        job->setAutoRenameIfDestinationExists(true);
+-        connect(job, &KJob::result, this, [this, dateCreated, dateModified, open](KJob *job) -> void {
+-            finished(job, dateCreated, dateModified, open);
+-        });
++        connect(job, &KJob::finished, this, [staging](KJob *) {});
++        trackReceive(job, destination, dateCreated, dateModified);
+         m_compositeJob->addSubjob(job);
+-
+         if (!m_compositeJob->isRunning()) {
+             m_compositeJob->start();
+         }
+     } else if (np.has(QStringLiteral("text"))) {
+         QString text = np.get<QString>(QStringLiteral("text"));
+ 
+-        auto mimeData = new QMimeData;
+-        mimeData->setText(text);
+-        KSystemClipboard::instance()->setMimeData(mimeData, QClipboard::Clipboard);
+-
+         QUrl url;
+         QStringList lines = text.split(QStringLiteral("\n"), Qt::SkipEmptyParts);
+         if (lines.count()) {
+@@ -165,8 +226,8 @@ void SharePlugin::receivePacket(const NetworkPacket &np)
+ 
+         KNotification *notif = new KNotification(QStringLiteral("textShareReceived"));
+         notif->setComponentName(QStringLiteral("kdeconnect"));
+-        notif->setText(text);
+-        notif->setTitle(i18nc("@info Some piece of text was received from a connected device", "Shared text from %1 copied to clipboard", device()->name()));
++        notif->setText(QString());
++        notif->setTitle(i18nc("@info Some piece of text was received from a connected device", "Shared text from %1", device()->name()));
+ 
+         auto openTextEditor = [this, text, notif] {
+             KService::Ptr service = KApplicationTrader::preferredService(QStringLiteral("text/plain"));
+@@ -216,28 +277,61 @@ void SharePlugin::receivePacket(const NetworkPacket &np)
+         notif->sendEvent();
+ 
+     } else if (np.has(QStringLiteral("url"))) {
+-        QUrl url = QUrl::fromEncoded(np.get<QByteArray>(QStringLiteral("url")));
+-        QDesktopServices::openUrl(url);
+-        Q_EMIT shareReceived(url.toString());
+-    } else {
+-        qCDebug(KDECONNECT_PLUGIN_SHARE) << "Error: Nothing attached!";
++        const QUrl url = QUrl::fromEncoded(np.get<QByteArray>(QStringLiteral("url")));
++        if (!url.isValid() || url.host().isEmpty() || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) {
++            return;
++        }
++        auto *notification = new KNotification(QStringLiteral("textShareReceived"));
++        notification->setComponentName(QStringLiteral("kdeconnect"));
++        notification->setTitle(i18n("Link received from %1", device()->name()));
++        notification->setText(url.host().toHtmlEscaped());
++        auto *open = notification->addAction(i18n("Open Link"));
++        connect(open, &KNotificationAction::activated, notification, [url] { QDesktopServices::openUrl(url); });
++        notification->sendEvent();
+     }
+ }
+ 
+-void SharePlugin::finished(KJob *job, const qint64 dateCreated, const qint64 dateModified, const bool open)
++void SharePlugin::trackReceive(KJob *job, const QUrl &destination, qint64 created, qint64 modified)
+ {
+-    FileTransferJob *ftjob = qobject_cast<FileTransferJob *>(job);
+-    if (ftjob && !job->error()) {
+-        setDateCreated(ftjob->destination(), dateCreated);
+-        setDateModified(ftjob->destination(), dateModified);
+-        Q_EMIT shareReceived(ftjob->destination().toString());
+-        qCDebug(KDECONNECT_PLUGIN_SHARE) << "File transfer finished." << ftjob->destination();
+-        if (open) {
+-            QDesktopServices::openUrl(ftjob->destination());
+-        }
+-    } else {
+-        qCDebug(KDECONNECT_PLUGIN_SHARE) << "File transfer failed." << (ftjob ? ftjob->destination() : QUrl());
++    const auto name = destination.fileName();
++    const auto id = pulse(QStringLiteral("task.begin"), {{QStringLiteral("title"), i18n("Receiving %1", name)},
++        {QStringLiteral("icon"), QStringLiteral("dmon-plus")}}).value(QStringLiteral("id")).toString();
++    if (!id.isEmpty()) {
++        connect(job, &KJob::percentChanged, this, [id, previous = 0ul](KJob *, unsigned long percent) mutable {
++            if (percent >= previous + 5 && percent <= 100) {
++                previous = percent;
++                pulse(QStringLiteral("task.update"), {{QStringLiteral("id"), id}, {QStringLiteral("progress"), percent / 100.0}});
++            }
++        });
+     }
++    connect(job, &KJob::finished, this, [this, destination, name, id, created, modified](KJob *finished) {
++        auto *transfer = static_cast<FileTransferJob *>(finished);
++        QString target = destination.toLocalFile();
++        bool saved = false;
++        if (!finished->error()) {
++            const QFileInfo info(target);
++            if (!QFileInfo::exists(target)) {
++                saved = QFile::rename(transfer->destination().toLocalFile(), target);
++            }
++            if (!saved && (QFileInfo::exists(target) || QFileInfo(target).isSymLink())) {
++                target = info.path() + QLatin1Char('/') + KFileUtils::suggestName(QUrl::fromLocalFile(info.path()), info.fileName());
++                saved = QFile::rename(transfer->destination().toLocalFile(), target);
++            }
++        }
++        if (saved) {
++            const auto local = QUrl::fromLocalFile(target);
++            setDateCreated(local, created);
++            setDateModified(local, modified);
++            Q_EMIT shareReceived(local.toString());
++        } else if (!finished->error()) {
++            Daemon::instance()->reportError(i18n("Could not save received file"), name);
++        }
++        const auto state = saved ? QStringLiteral("done") : (finished->error() == KJob::KilledJobError ? QStringLiteral("cancelled") : QStringLiteral("error"));
++        recordTransfer(saved ? QFileInfo(target).fileName() : name, device()->name(), state, saved ? QFileInfo(target).size() : 0);
++        if (!id.isEmpty()) {
++            pulse(QStringLiteral("task.end"), {{QStringLiteral("id"), id}, {QStringLiteral("state"), state}});
++        }
++    });
+ }
+ 
+ void SharePlugin::openDestinationFolder()
+diff --git a/plugins/share/shareplugin.h b/plugins/share/shareplugin.h
+index c5406d3..1e54e1c 100644
+--- a/plugins/share/shareplugin.h
++++ b/plugins/share/shareplugin.h
+@@ -28,6 +28,8 @@ public:
+         shareUrl(QUrl(url), false);
+     }
+     Q_SCRIPTABLE void shareUrls(const QStringList &urls);
++    Q_SCRIPTABLE bool setDestination(const QString &directory);
++    Q_SCRIPTABLE QString receiveDirectory() const;
+     Q_SCRIPTABLE void shareText(const QString &text);
+     Q_SCRIPTABLE void openFile(const QString &file)
+     {
+@@ -44,7 +46,7 @@ Q_SIGNALS:
+     Q_SCRIPTABLE void shareReceived(const QString &url);
+ 
+ private:
+-    void finished(KJob *job, const qint64 dateCreated, const qint64 dateModified, const bool open);
++    void trackReceive(KJob *job, const QUrl &destination, qint64 dateCreated, qint64 dateModified);
+     void shareUrl(const QUrl &url, bool open);
+     QUrl destinationDir() const;
+     QUrl getFileDestination(const QString filename) const;

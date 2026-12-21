@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<actions>
+  <action>
+    <icon>dmon-plus</icon>
+    <name>Send to Device</name>
+    <unique-id>org.dmon.Plus.SendToDevice</unique-id>
+    <command>dmon-plus %F</command>
+    <description>Choose a paired device in Dmon Plus</description>
+    <patterns>*</patterns>
+    <startup-notify/>
+    <audio-files/>
+    <image-files/>
+    <other-files/>
+    <text-files/>
+    <video-files/>
+  </action>
+</actions>

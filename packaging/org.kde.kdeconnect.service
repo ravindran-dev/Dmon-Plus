@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.kde.kdeconnect
+Exec=/usr/bin/dmon-plusd
+SystemdService=dmon-plusd.service

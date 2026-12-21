@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dmon Plus
+Comment=Connect your phone and desktop
+Exec=dmon-plus %F
+Icon=dmon-plus
+Categories=Network;
+Terminal=false
+StartupNotify=true

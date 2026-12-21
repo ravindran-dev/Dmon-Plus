@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+reply=$(dmon-plus-cli --json devices) || exit 1
+printf '%s\n' "$reply" | jq -c '
+  def escape: tostring | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+  .result.devices as $all | [$all[] | select(.isPaired and .isReachable)] as $connected |
+  {text: (if ($connected|length)==0 then "Plus" else "Plus · " + ($connected|length|tostring) end),
+   tooltip: (if ($connected|length)==0 then "No connected devices" else
+       [$connected[] | (.name|escape) + (if has("battery") then " · " + (.battery|tostring) + "%" else "" end)] | join("\n") end),
+   class: (if ($connected|length)==0 then "offline" else "connected" end)}'

@@ -1,0 +1,14 @@
+[Unit]
+Description=Dmon Plus cross-device service
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=dbus
+BusName=org.kde.kdeconnect
+ExecStart=/usr/bin/dmon-plusd
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target

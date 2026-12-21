@@ -1,0 +1,63 @@
+# Maintainer: Dmon Plus <https://github.com/ravindran-dev/Dmon-Plus>
+pkgbase=dmon-plus
+pkgname=(dmon-plus dmon-plus-core)
+pkgver=0.1.0
+pkgrel=1
+_kdever=26.08.3
+pkgdesc='Dmon cross-device connectivity for Wayland'
+arch=(x86_64)
+options=(!debug)
+url='https://github.com/ravindran-dev/Dmon-Plus'
+license=(MIT GPL-2.0-only GPL-3.0-only)
+makedepends=(cmake ninja desktop-file-utils extra-cmake-modules kpackage kcmutils kcrash kdbusaddons kdeclarative ki18n kio
+  kirigami-addons kitemmodels knotifications kpeople kstatusnotifieritem libei libevdev libfakekey libxkbcommon libxtst
+  modemmanager-qt pulseaudio-qt qqc2-desktop-style qt6-connectivity qt6-declarative qt6-multimedia qt6-wayland wayland-protocols)
+source=("dmon-plus-${pkgver}.tar.gz"
+        "https://download.kde.org/stable/release-service/${_kdever}/src/kdeconnect-kde-${_kdever}.tar.xz")
+sha256sums=('@DMON_SOURCE_SHA256@' 'f554a190cc15039f12af14b1f4ccdb3754a308327623a750bc3f4f59b59239fd')
+
+prepare() {
+  patch -d "kdeconnect-kde-${_kdever}" -Np1 < "dmon-plus-${pkgver}/plugins/kdeconnect-desktop.patch"
+}
+
+build() {
+  cmake -S "dmon-plus-${pkgver}" -B frontend -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build frontend --parallel "${DMON_PLUS_JOBS:-4}"
+  cmake -S "kdeconnect-kde-${_kdever}" -B backend -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBEXECDIR=lib
+  cmake --build backend --parallel "${DMON_PLUS_JOBS:-4}"
+}
+
+check() {
+  ctest --test-dir frontend --output-on-failure
+  desktop-file-validate "dmon-plus-${pkgver}/integrations/org.dmon.Plus.desktop"
+}
+
+package_dmon-plus() {
+  pkgdesc='Dmon Plus app, command-line client, panel widget and SDK integration'
+  license=(MIT)
+  depends=("dmon-plus-core=$pkgver" qt6-base qt6-declarative qt6-svg hicolor-icon-theme jq)
+  provides=(dmon-plus-cli dmon-plus-widget dmon-plus-sdk)
+  DESTDIR="$pkgdir" cmake --install frontend
+}
+
+package_dmon-plus-core() {
+  pkgdesc='Dmon Plus session daemon based on KDE Connect'
+  license=(GPL-2.0-only GPL-3.0-only)
+  depends=(dbus glib2 glibc kcmutils kconfig kcoreaddons kcrash kdbusaddons kdeclarative kguiaddons ki18n kio kirigami
+    kirigami-addons kitemmodels kjobwidgets knotifications kpeople kservice kstatusnotifieritem kwindowsystem libei
+    libevdev libfakekey libstdc++ libx11 libxkbcommon libxtst modemmanager-qt openssl pulseaudio-qt
+    qqc2-desktop-style qt6-base qt6-connectivity qt6-declarative qt6-multimedia solid wayland)
+  optdepends=('dmon-core: theme and task IPC' 'dmon-shell: Dmon Panel, Pulse and notifications' 'sshfs: browse phone folders' 'qt6-wayland: Wayland support')
+  provides=("kdeconnect=${_kdever}")
+  conflicts=(kdeconnect)
+  DESTDIR="$pkgdir" cmake --install backend
+  if [[ -f "$pkgdir/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop" ]]; then
+    rm "$pkgdir/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop"
+  fi
+  ln -s kdeconnectd "$pkgdir/usr/bin/dmon-plusd"
+  install -Dm644 "dmon-plus-${pkgver}/packaging/dmon-plusd.service" "$pkgdir/usr/lib/systemd/user/dmon-plusd.service"
+  install -Dm644 "dmon-plus-${pkgver}/packaging/org.kde.kdeconnect.service" "$pkgdir/usr/share/dbus-1/services/org.kde.kdeconnect.service"
+  install -Dm644 "kdeconnect-kde-${_kdever}/LICENSES/GPL-2.0-only.txt" "$pkgdir/usr/share/licenses/dmon-plus-core/GPL-2.0-only.txt"
+  install -Dm644 "kdeconnect-kde-${_kdever}/LICENSES/GPL-3.0-only.txt" "$pkgdir/usr/share/licenses/dmon-plus-core/GPL-3.0-only.txt"
+}

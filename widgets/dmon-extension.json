@@ -1,0 +1,14 @@
+{
+  "manifest_version": 1,
+  "id": "org.dmon.plus.widget",
+  "name": "Dmon Plus",
+  "version": "0.1.0",
+  "type": "widget",
+  "api": ">=1.0",
+  "description": "Connected devices and their reported battery levels in Dmon Panel.",
+  "author": "Dmon Plus contributors",
+  "license": "MIT",
+  "entry": "dmon-plus-widget",
+  "permissions": [],
+  "panel": {"interval": 15}
+}
