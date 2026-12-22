@@ -74,6 +74,7 @@ ApplicationWindow {
     property string localPlayerId: ""
     property var activeTransfers: []
     property string transferFilter: "All"
+    property string receiveDirectory: ""
     property var threads: []
     property var threadMessages: []
     property string selectedThread: ""
@@ -143,6 +144,7 @@ ApplicationWindow {
             messages = []
             player = ({})
             activeTransfers = []
+            receiveDirectory = ""
             threads = []
             threadMessages = []
             selectedThread = ""
@@ -159,6 +161,7 @@ ApplicationWindow {
             if (flickable) flickable.contentY = flickable.originY
         }
         view = page
+        if (page === "Mirror") plus.mirror.refresh()
         loadView()
     }
     function loadView(refresh) {
@@ -167,6 +170,7 @@ ApplicationWindow {
             plus.action("permissions", selectedId)
         }
         if ((view === "Overview" || view === "Transfers") && enabled("share")) plus.action("active-transfers", selectedId)
+        if (view === "Transfers" && enabled("share")) plus.action("destination", selectedId)
         if (view === "Media") {
             if (phoneMedia && enabled("mprisremote")) {
                 if (refresh) action("media", ["refresh"])
@@ -199,7 +203,10 @@ ApplicationWindow {
             if (!window.enabled("notifications")) window.messages = []
             if (!window.enabled("mprisremote")) window.player = ({})
             if (!window.enabled("sms")) { window.threads = []; window.selectedThread = ""; window.threadMessages = [] }
-            if (!window.enabled("share")) window.activeTransfers = []
+            if (!window.enabled("share")) {
+                window.activeTransfers = []
+                window.receiveDirectory = ""
+            }
             if (window.ready !== wasReady || (window.device?.loaded || []).join(",") !== wasLoaded) window.loadView()
         }
         function onNotificationsChanged() {
@@ -261,7 +268,11 @@ ApplicationWindow {
             } else if (verb === "ping" || verb === "ring" || verb === "clipboard" || verb === "link") {
                 window.feedback = "Request sent."
             } else if (verb === "destination") {
-                window.feedback = "Download folder saved."
+                if (typeof payload === "string") window.receiveDirectory = payload
+                else {
+                    window.feedback = "Download folder saved."
+                    if (window.view === "Transfers") plus.action("destination", window.selectedId)
+                }
             }
         }
     }
@@ -403,7 +414,7 @@ ApplicationWindow {
                     Repeater {
                         model: [{label:"Overview", glyph:"overview"}, {label:"Transfers", glyph:"transfer"},
                             {label:"Messages", glyph:"message"}, {label:"Notifications", glyph:"bell"},
-                            {label:"Media", glyph:"media"}, {label:"Settings", glyph:"settings"}]
+                            {label:"Media", glyph:"media"}, {label:"Mirror", glyph:"mirror"}, {label:"Settings", glyph:"settings"}]
                         delegate: DmonButton {
                             required property var modelData
                             design: window.designTokens
@@ -573,11 +584,11 @@ ApplicationWindow {
                             {name:"Clipboard", glyph:"clipboard", plugin:"clipboard", verb:"clipboard"},
                             {name:"Find phone", glyph:"ring", plugin:"findmyphone", verb:"ring"},
                             {name:"Notifications", glyph:"bell", plugin:"", verb:"Notifications"},
-                            {name:"Transfers", glyph:"transfer", plugin:"", verb:"Transfers"},
+                            {name:"Receive files", glyph:"receive", plugin:"", verb:"receive"},
                             {name:"Media control", glyph:"media", plugin:"", verb:"Media"},
                             {name:"Messages", glyph:"message", plugin:"", verb:"Messages"},
                             {name:"Browse files", glyph:"folder", plugin:"sftp", verb:"browse"},
-                            {name:"Send link", glyph:"link", plugin:"share", verb:"link"}
+                            {name:"Mirror phone", glyph:"mirror", plugin:"", verb:"Mirror"}
                         ]
                         delegate: DmonButton {
                             required property var modelData
@@ -597,9 +608,9 @@ ApplicationWindow {
                                 }
                                 switch (modelData.verb) {
                                 case "files": files.open(); break
-                                case "link": link.open(); break
                                 case "clipboard": plus.sendClipboard(window.selectedId); break
-                                case "Notifications": case "Transfers": case "Media": case "Messages": window.showView(modelData.verb); break
+                                case "receive": window.transferFilter = "Received"; window.showView("Transfers"); break
+                                case "Notifications": case "Media": case "Messages": case "Mirror": window.showView(modelData.verb); break
                                 default: window.action(modelData.verb)
                                 }
                             }
@@ -619,15 +630,54 @@ ApplicationWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         Label { text: "Transfers"; font.pixelSize: 28; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                        DmonButton { design: window.designTokens; text: "Download folder"; glyph: "folder"; enabled: window.enabled("share"); onClicked: window.action("open-destination") }
+                        DmonButton { design: window.designTokens; text: "Send link"; glyph: "link"; enabled: window.enabled("share"); onClicked: link.open() }
                         DmonButton { design: window.designTokens; text: "Send files"; glyph: "send"; prominent: true; enabled: window.enabled("share"); onClicked: files.open() }
                     }
                     FeatureGate {
                         visible: !window.enabled("share")
-                        design: window.designTokens; glyph: "transfer"; heading: "File sharing"
-                        description: window.gateText("files", "file sharing")
-                        buttonText: window.gateButton("files", "share")
+                        design: window.designTokens; glyph: "receive"; heading: "Receive from your phone"
+                        description: window.ready && window.supported("share") && !window.permitted("files")
+                            ? "Allow this paired phone to send files to this computer."
+                            : window.gateText("files", "file sharing")
+                        buttonText: window.ready && window.supported("share") && !window.permitted("files")
+                            ? "Enable file sharing" : window.gateButton("files", "share")
                         onActivated: window.useCapability("files")
+                    }
+                    Rectangle {
+                        visible: window.enabled("share")
+                        Layout.fillWidth: true
+                        implicitHeight: receiveCard.implicitHeight + 32
+                        color: design.surface
+                        radius: design.radius
+                        border.width: 1
+                        border.color: design.hairline
+                        ColumnLayout {
+                            id: receiveCard
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 16
+                            spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label { text: "Receive from your phone"; Layout.fillWidth: true; font.pixelSize: 17; font.weight: Font.DemiBold }
+                                StatusBadge { label: "Sharing on"; glyph: "checkCircle"; emphasized: true }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: "On your phone, choose Send files or share a file to Dmon Plus."
+                                wrapMode: Text.Wrap
+                                color: design.muted
+                            }
+                            Label {
+                                visible: window.receiveDirectory !== ""
+                                Layout.fillWidth: true
+                                text: window.receiveDirectory
+                                textFormat: Text.PlainText
+                                elide: Text.ElideMiddle
+                            }
+                            RowLayout {
+                                DmonButton { design: window.designTokens; text: "Open folder"; glyph: "folder"; variant: "outline"; onClicked: window.action("open-destination") }
+                                DmonButton { design: window.designTokens; text: "Change folder"; variant: "quiet"; onClicked: folder.open() }
+                            }
+                        }
                     }
                     RowLayout {
                         Repeater {
@@ -650,9 +700,13 @@ ApplicationWindow {
                     radius: design.radius
                     border.width: 1
                     border.color: dropArea.containsDrag ? design.accent : design.hairline
+                    readonly property var deviceHistory: plus.transfers.filter(entry => entry.deviceId === window.selectedId)
                     readonly property var records: window.view === "Transfers"
-                        ? plus.transfers.filter(entry => window.transferFilter === "All" || entry.direction === window.transferFilter.toLowerCase())
-                        : plus.transfers.slice(0, 2)
+                        ? deviceHistory.filter(entry => window.transferFilter === "All" || entry.direction === window.transferFilter.toLowerCase())
+                        : deviceHistory.slice(0, 2)
+                    readonly property var currentJobs: window.view === "Transfers"
+                        ? window.activeTransfers.filter(entry => window.transferFilter === "All" || entry.direction === window.transferFilter.toLowerCase())
+                        : window.activeTransfers.slice(0, 2)
                     DropArea {
                         id: dropArea
                         anchors.fill: parent
@@ -671,13 +725,15 @@ ApplicationWindow {
                             DmonButton { design: window.designTokens; visible: window.view !== "Transfers"; variant: "quiet"; text: "View all"; onClicked: window.showView("Transfers") }
                         }
                         Label {
-                            visible: historyCard.records.length === 0 && window.activeTransfers.length === 0
-                            text: dropArea.containsDrag ? "Drop to send these files" : window.enabled("share") ? "Drop files here to send them to your phone." : "No transfers yet"
+                            visible: historyCard.records.length === 0 && historyCard.currentJobs.length === 0
+                            text: dropArea.containsDrag ? "Drop to send these files"
+                                : window.view === "Transfers" && window.transferFilter === "Received" ? "No files received from this device yet."
+                                : window.enabled("share") ? "Drop files here to send them to your phone." : "No transfers yet"
                             color: design.muted
                             Layout.topMargin: 10
                         }
                         Repeater {
-                            model: window.view === "Transfers" ? window.activeTransfers : window.activeTransfers.slice(0, 2)
+                            model: historyCard.currentJobs
                             delegate: TransferRow {
                                 required property var modelData
                                 design: window.designTokens; transfer: modelData
@@ -932,6 +988,51 @@ ApplicationWindow {
                     }
                 }
                 ColumnLayout {
+                    visible: window.view === "Mirror"
+                    Layout.fillWidth: true
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { text: "Phone mirroring"; Layout.fillWidth: true; font.pixelSize: 28; font.weight: Font.DemiBold }
+                        DmonButton {
+                            design: window.designTokens
+                            text: plus.mirror?.running ? "Stop mirror" : "Refresh"
+                            glyph: plus.mirror?.running ? "close" : "transfer"
+                            enabled: plus.mirror?.refreshing !== true
+                            onClicked: if (plus.mirror.running) plus.mirror.stop(); else plus.mirror.refresh()
+                        }
+                    }
+                    FeatureGate {
+                        design: window.designTokens
+                        glyph: "mirror"
+                        heading: "View your Android screen"
+                        description: "Use an Android device authorized over USB or paired in Android Wireless debugging. Start mirroring here when you are ready to share your screen."
+                        buttonText: plus.mirror?.running || plus.mirror?.refreshing ? "" : "Pair wirelessly"
+                        onActivated: wirelessPair.open()
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: plus.mirror?.status || ""
+                        visible: text !== ""
+                        color: design.muted
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StatusBar
+                    }
+                    Repeater {
+                        model: window.view === "Mirror" ? plus.mirror?.devices || [] : []
+                        delegate: DmonButton {
+                            required property var modelData
+                            design: window.designTokens
+                            Layout.fillWidth: true
+                            variant: "tile"
+                            glyph: "phone"
+                            text: "Mirror " + modelData.name
+                            detail: modelData.transport
+                            enabled: plus.mirror?.running !== true && plus.mirror?.refreshing !== true
+                            onClicked: plus.mirror.start(modelData.serial)
+                        }
+                    }
+                }
+                ColumnLayout {
                     visible: window.view === "Settings"
                     Layout.fillWidth: true
                     Label { text: "Settings"; font.pixelSize: 28; font.weight: Font.DemiBold }
@@ -988,6 +1089,44 @@ ApplicationWindow {
 
     FileDialog { id: files; title: "Send files"; fileMode: FileDialog.OpenFiles; onAccepted: plus.sendFiles(window.selectedId, selectedFiles) }
     FolderDialog { id: folder; title: "Choose download folder"; onAccepted: plus.setDestination(window.selectedId, selectedFolder) }
+    Dialog {
+        id: wirelessPair
+        title: "Pair Android for mirroring"
+        anchors.centerIn: parent
+        modal: true
+        standardButtons: Dialog.Cancel
+        ColumnLayout {
+            width: Math.min(410, window.width - 70)
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "On Android, open Developer options → Wireless debugging → Pair device with pairing code."
+            }
+            DmonField { id: pairingAddress; design: window.designTokens; Layout.fillWidth: true; placeholderText: "IP address and pairing port" }
+            DmonField {
+                id: pairingCode
+                design: window.designTokens
+                Layout.fillWidth: true
+                placeholderText: "Six-digit pairing code"
+                echoMode: TextInput.Password
+                maximumLength: 6
+                inputMethodHints: Qt.ImhDigitsOnly
+            }
+            DmonButton {
+                design: window.designTokens
+                Layout.alignment: Qt.AlignRight
+                text: "Pair Android"
+                prominent: true
+                enabled: pairingAddress.text.trim().length > 0 && /^[0-9]{6}$/.test(pairingCode.text)
+                onClicked: {
+                    plus.mirror.pairWireless(pairingAddress.text.trim(), pairingCode.text)
+                    wirelessPair.close()
+                }
+            }
+        }
+        onOpened: pairingAddress.forceActiveFocus()
+        onClosed: { pairingAddress.clear(); pairingCode.clear() }
+    }
     Dialog {
         id: link; title: "Send a link"; anchors.centerIn: parent; modal: true; standardButtons: Dialog.Ok | Dialog.Cancel
         DmonField { id: url; design: window.designTokens; width: 330; placeholderText: "https://" }

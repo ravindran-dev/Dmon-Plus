@@ -1,5 +1,5 @@
 diff --git a/build.gradle.kts b/build.gradle.kts
-index befd003..d3a2d4e 100644
+index befd003..0aeb155 100644
 --- a/build.gradle.kts
 +++ b/build.gradle.kts
 @@ -39,11 +39,11 @@ android {
@@ -12,8 +12,8 @@ index befd003..d3a2d4e 100644
          targetSdk = 37
 -        versionCode = 13706
 -        versionName = "1.37.6"
-+        versionCode = 4
-+        versionName = "0.1.3"
++        versionCode = 5
++        versionName = "0.1.4"
          proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
      }
      buildFeatures {
@@ -181,6 +181,45 @@ index b382cec..2088666 100644
      }
  
      fun setDeviceName(context: Context, name: String) {
+diff --git a/src/main/java/org/kde/kdeconnect/helpers/FilesHelper.kt b/src/main/java/org/kde/kdeconnect/helpers/FilesHelper.kt
+index aa1a711..a5f423f 100644
+--- a/src/main/java/org/kde/kdeconnect/helpers/FilesHelper.kt
++++ b/src/main/java/org/kde/kdeconnect/helpers/FilesHelper.kt
+@@ -108,8 +108,6 @@ object FilesHelper {
+     fun uriToNetworkPacket(context: Context, uri: Uri, type: String): NetworkPacket? {
+         try {
+             val contentResolver = context.contentResolver
+-            val inputStream = contentResolver.openInputStream(uri)
+-
+             val packet = NetworkPacket(type)
+ 
+             val sizeDefault = -1L
+@@ -159,12 +157,11 @@ object FilesHelper {
+                 else -> contentResolverExtract()
+             }
+ 
+-            if (filename != null) {
+-                packet["filename"] = filename
+-            }
+-            else {
+-                // It would be very surprising if this happens
+-                Log.e(TAG, "Unable to read filename")
++            val name = filename?.map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }?.joinToString("")
++            packet["filename"] = name?.takeUnless { it.isBlank() || it == "." || it == ".." } ?: run {
++                val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
++                val extension = mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
++                if (extension.isNullOrEmpty()) "shared-file" else "shared-file.$extension"
+             }
+ 
+             if (lastModified != null) {
+@@ -175,6 +172,7 @@ object FilesHelper {
+                 Log.w(TAG, "Unable to read file last modified time")
+             }
+ 
++            val inputStream = contentResolver.openInputStream(uri) ?: return null
+             packet.payload = NetworkPacket.Payload(inputStream, size)
+ 
+             return packet
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/clipboard/ClipboardPlugin.kt b/src/main/java/org/kde/kdeconnect/plugins/clipboard/ClipboardPlugin.kt
 index 3a70423..974fd21 100644
 --- a/src/main/java/org/kde/kdeconnect/plugins/clipboard/ClipboardPlugin.kt
@@ -293,39 +332,187 @@ index 52421a5..5577a18 100644
  
                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/CompositeUploadFileJob.kt b/src/main/java/org/kde/kdeconnect/plugins/share/CompositeUploadFileJob.kt
-index b63cdea..0e459e5 100644
+index b63cdea..36028ce 100644
 --- a/src/main/java/org/kde/kdeconnect/plugins/share/CompositeUploadFileJob.kt
 +++ b/src/main/java/org/kde/kdeconnect/plugins/share/CompositeUploadFileJob.kt
-@@ -89,6 +89,7 @@ class CompositeUploadFileJob(device: Device, onFinished: (ShareJob) -> Unit)
-                 if (!device.sendPacketBlocking(packet, sendPacketStatusCallback, true)) {
+@@ -8,6 +8,7 @@ package org.kde.kdeconnect.plugins.share
+ 
+ import android.os.Handler
+ import android.os.Looper
++import android.widget.Toast
+ import androidx.annotation.GuardedBy
+ import org.kde.kdeconnect.Device
+ import org.kde.kdeconnect.NetworkPacket
+@@ -30,7 +31,7 @@ import org.kde.kdeconnect_tp.R
+  * @see CompositeReceiveFileJob
+  * @see Device.SendPacketStatusCallback
+  */
+-class CompositeUploadFileJob(device: Device, onFinished: (ShareJob) -> Unit)
++internal class CompositeUploadFileJob(device: Device, onFinished: (ShareJob) -> Unit, private val feedback: DmonShareFeedback)
+     : ShareJob(device, onFinished)
+ {
+ 
+@@ -64,8 +65,20 @@ class CompositeUploadFileJob(device: Device, onFinished: (ShareJob) -> Unit)
+ 
+     override fun run() {
+         isRunning = true
++        // Older KDE Connect peers continue using the standard file-transfer path.
++        val receipts = device.supportsPacketType(DmonShareFeedback.CHECK) && device.canSendPacketType(DmonShareFeedback.RESULT)
++        var failure = "interrupted"
++        var reportedFailure = false
+ 
+         try {
++            if (receipts) {
++                val check = NetworkPacket(DmonShareFeedback.CHECK)
++                val status = feedback.exchange(check, 4) { device.sendPacketBlocking(check) }
++                if (status != "ready") {
++                    failure = status
++                    throw RuntimeException("Receiver check failed")
++                }
++            }
+             while (!isCancelled) {
+                 val packet = synchronized(lock) {
+                     val next = networkPacketList.removeFirstOrNull()
+@@ -86,9 +99,14 @@ class CompositeUploadFileJob(device: Device, onFinished: (ShareJob) -> Unit)
+ 
+                 // We set sendPayloadFromSameThread to true so this call blocks until the payload
+                 // has been received by the other end, so payloads are sent one by one.
+-                if (!device.sendPacketBlocking(packet, sendPacketStatusCallback, true)) {
++                val send = { device.sendPacketBlocking(packet, sendPacketStatusCallback, true) }
++                val status = if (receipts) feedback.exchange(packet, 8, send) else if (send()) "sent" else "interrupted"
++                if (status != "sent" && status != "saved") {
++                    failure = status
                      throw RuntimeException("Sending packet failed")
                  }
-+                DmonTransferHistory.record(device.context, device.deviceId, currentFileName, false, packet.payloadSize)
++                DmonTransferHistory.record(device.context, device.deviceId, currentFileName, false, packet.payloadSize, status)
++                synchronized(lock) { currentNetworkPacket = null }
              }
  
              if (isCancelled) {
+@@ -105,25 +123,44 @@ class CompositeUploadFileJob(device: Device, onFinished: (ShareJob) -> Unit)
+                 uploadNotification.show()
+             }
+         } catch (e: RuntimeException) {
++            reportedFailure = true
+             synchronized(lock) {
+-                val failedFiles = totalNumFiles - currentFileNum + 1
++                finished = true
++                val failedPackets = listOfNotNull(currentNetworkPacket) + networkPacketList
++                for (packet in failedPackets) {
++                    DmonTransferHistory.record(device.context, device.deviceId, packet.getString("filename"), false, -1,
++                        if (isCancelled) "cancelled" else failure)
++                }
+                 uploadNotification.setFailed(
+                     device.context.resources.getQuantityString(
+                         R.plurals.send_files_fail_title,
+-                        failedFiles,
++                        failedPackets.size,
+                         device.name,
+-                        failedFiles,
++                        failedPackets.size,
+                         totalNumFiles,
+                     ),
+                 )
+             }
+ 
+-            uploadNotification.show()
++            if (isCancelled) {
++                uploadNotification.cancel()
++            } else {
++                val reason = DmonTransferHistory.statusLabel(failure)
++                handler.post { Toast.makeText(device.context, reason, Toast.LENGTH_LONG).show() }
++                uploadNotification.show()
++            }
+         } finally {
+             isRunning = false
+ 
+             synchronized(lock) {
+                 finished = true
++                if (isCancelled && !reportedFailure) {
++                    for (packet in networkPacketList) {
++                        DmonTransferHistory.record(device.context, device.deviceId, packet.getString("filename"), false, -1, "cancelled")
++                    }
++                }
++                currentNetworkPacket?.payload?.close()
++                currentNetworkPacket = null
+                 for (networkPacket in networkPacketList) {
+                     networkPacket.payload?.close()
+                 }
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/DmonShareFeedback.kt b/src/main/java/org/kde/kdeconnect/plugins/share/DmonShareFeedback.kt
+new file mode 100644
+index 0000000..283f3f5
+--- /dev/null
++++ b/src/main/java/org/kde/kdeconnect/plugins/share/DmonShareFeedback.kt
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++package org.kde.kdeconnect.plugins.share
++
++import org.kde.kdeconnect.NetworkPacket
++import java.util.UUID
++import java.util.concurrent.CompletableFuture
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.TimeoutException
++
++internal class DmonShareFeedback {
++    private val pending = ConcurrentHashMap<String, CompletableFuture<String>>()
++
++    fun receive(packet: NetworkPacket) {
++        val status = packet.getString("status")
++        if (status in remoteStatuses) pending[packet.getString(TOKEN)]?.complete(status)
++    }
++
++    fun exchange(packet: NetworkPacket, waitSeconds: Long, send: () -> Boolean): String {
++        val id = UUID.randomUUID().toString()
++        val response = CompletableFuture<String>()
++        pending[id] = response
++        packet[TOKEN] = id
++        try {
++            if (!send()) return response.getNow("interrupted")
++            return try {
++                response.get(waitSeconds, TimeUnit.SECONDS)
++            } catch (_: TimeoutException) {
++                "unconfirmed"
++            }
++        } finally {
++            pending.remove(id)
++        }
++    }
++
++    companion object {
++        const val CHECK = "dmon.share.check"
++        const val RESULT = "dmon.share.result"
++        private const val TOKEN = "dmonTransferId"
++        private val remoteStatuses = setOf("ready", "disabled", "saved", "destination", "filename", "incomplete", "cancelled")
++    }
++}
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt b/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt
 new file mode 100644
-index 0000000..aa90648
+index 0000000..584ecdc
 --- /dev/null
 +++ b/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,67 @@
 +/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
 +package org.kde.kdeconnect.plugins.share
 +
 +import android.content.Context
++import androidx.annotation.StringRes
 +import org.json.JSONArray
 +import org.json.JSONObject
++import org.kde.kdeconnect_tp.R
 +
 +internal object DmonTransferHistory {
 +    private const val LIMIT = 60
 +
-+    data class Entry(val name: String, val incoming: Boolean, val bytes: Long)
++    data class Entry(val name: String, val incoming: Boolean, val bytes: Long, val status: String) {
++        val failed: Boolean get() = status !in setOf("sent", "received", "saved")
++    }
 +
 +    @Synchronized
-+    fun record(context: Context, deviceId: String, name: String, incoming: Boolean, bytes: Long) {
++    fun record(context: Context, deviceId: String, name: String, incoming: Boolean, bytes: Long,
++               status: String = if (incoming) "received" else "sent") {
 +        val previous = read(context, deviceId)
-+        val entries = JSONArray().put(JSONObject().put("name", name).put("incoming", incoming).put("bytes", bytes))
++        val entries = JSONArray().put(JSONObject().put("name", name).put("incoming", incoming).put("bytes", bytes).put("status", status))
 +        for (i in 0 until minOf(previous.length(), LIMIT - 1)) entries.put(previous.getJSONObject(i))
 +        preferences(context).edit().putString(deviceId, entries.toString()).apply()
 +    }
@@ -335,7 +522,9 @@ index 0000000..aa90648
 +        val entries = read(context, deviceId)
 +        return List(entries.length()) { i ->
 +            val entry = entries.getJSONObject(i)
-+            Entry(entry.getString("name"), entry.getBoolean("incoming"), entry.optLong("bytes", -1))
++            val incoming = entry.getBoolean("incoming")
++            Entry(entry.getString("name"), incoming, entry.optLong("bytes", -1),
++                entry.optString("status", if (incoming) "received" else "sent"))
 +        }
 +    }
 +
@@ -355,9 +544,23 @@ index 0000000..aa90648
 +        runCatching { JSONArray(preferences(context).getString(id, "[]") ?: "[]") }.getOrElse { JSONArray() }
 +
 +    private fun preferences(context: Context) = context.getSharedPreferences("dmon_transfer_history", Context.MODE_PRIVATE)
++
++    @StringRes
++    fun statusLabel(status: String): Int = when (status) {
++        "received" -> R.string.dmon_received
++        "sent" -> R.string.dmon_sent
++        "saved" -> R.string.dmon_transfer_saved
++        "disabled" -> R.string.dmon_transfer_disabled
++        "destination" -> R.string.dmon_transfer_destination
++        "filename" -> R.string.dmon_transfer_filename
++        "source" -> R.string.dmon_transfer_source
++        "cancelled" -> R.string.dmon_transfer_cancelled
++        "unconfirmed" -> R.string.dmon_transfer_unconfirmed
++        else -> R.string.dmon_transfer_interrupted
++    }
 +}
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/SharePlugin.kt b/src/main/java/org/kde/kdeconnect/plugins/share/SharePlugin.kt
-index 4599453..0649c18 100644
+index 4599453..d3b573d 100644
 --- a/src/main/java/org/kde/kdeconnect/plugins/share/SharePlugin.kt
 +++ b/src/main/java/org/kde/kdeconnect/plugins/share/SharePlugin.kt
 @@ -7,16 +7,11 @@ package org.kde.kdeconnect.plugins.share
@@ -377,27 +580,44 @@ index 4599453..0649c18 100644
  import androidx.core.content.LocusIdCompat
  import androidx.core.content.edit
  import androidx.core.content.getSystemService
-@@ -27,7 +22,10 @@ import androidx.core.net.toUri
+@@ -27,7 +22,13 @@ import androidx.core.net.toUri
  import org.kde.kdeconnect.NetworkPacket
  import org.kde.kdeconnect.helpers.FilesHelper.uriToNetworkPacket
  import org.kde.kdeconnect.helpers.IntentHelper
 -import org.kde.kdeconnect.helpers.IntentHelper.startActivityFromBackgroundOrCreateNotification
 +import android.app.PendingIntent
 +import android.app.NotificationManager
++import android.os.Handler
++import android.os.Looper
++import android.widget.Toast
 +import androidx.core.app.NotificationCompat
 +import org.kde.kdeconnect.helpers.NotificationHelper
  import org.kde.kdeconnect.helpers.ThreadHelper
  import org.kde.kdeconnect.plugins.Plugin
  import org.kde.kdeconnect.plugins.PluginFactory.LoadablePlugin
-@@ -44,7 +42,6 @@ import org.kde.kdeconnect_tp.R
+@@ -44,9 +45,9 @@ import org.kde.kdeconnect_tp.R
   */
  @LoadablePlugin
  class SharePlugin : Plugin() {
 -    private val handler: Handler = Handler(Looper.getMainLooper())
      private var receiveFileJob: CompositeReceiveFileJob? = null
      private var uploadFileJob: CompositeUploadFileJob? = null
++    private val feedback = DmonShareFeedback()
  
-@@ -160,6 +157,9 @@ class SharePlugin : Plugin() {
+     override fun onCreate() {
+         createOrUpdateDynamicShortcut()
+@@ -153,6 +154,10 @@ class SharePlugin : Plugin() {
+ 
+     override fun onPacketReceived(np: NetworkPacket): Boolean {
+         try {
++            if (np.type == DmonShareFeedback.RESULT) {
++                feedback.receive(np)
++                return true
++            }
+             if (np.type == PACKET_TYPE_SHARE_REQUEST_UPDATE) {
+                 receiveFileJob
+                     ?.takeIf { it.isRunning }
+@@ -160,6 +165,9 @@ class SharePlugin : Plugin() {
                  return true
              }
              if (np.has("filename")) {
@@ -407,7 +627,7 @@ index 4599453..0649c18 100644
                  receiveFile(np)
              } else if (np.has("text")) {
                  receiveText(np)
-@@ -176,20 +176,31 @@ class SharePlugin : Plugin() {
+@@ -176,20 +184,31 @@ class SharePlugin : Plugin() {
      }
  
      private fun receiveUrl(np: NetworkPacket) {
@@ -449,19 +669,69 @@ index 4599453..0649c18 100644
      }
  
      private fun receiveFile(np: NetworkPacket) {
+@@ -233,10 +252,21 @@ class SharePlugin : Plugin() {
+     }
+ 
+     fun sendFiles(uriList: List<Uri>, onComplete: (() -> Unit)? = null) {
+-        //Read all the data early, as we only have permissions to do it while the activity is alive
+-        val packets = uriList.mapNotNull { uriToNetworkPacket(context, it, PACKET_TYPE_SHARE_REQUEST) }
+-
+         try {
++            // Open streams while the picker or share sheet still grants access to the files.
++            val uniqueUris = uriList.distinct()
++            val packets = uniqueUris.mapNotNull { uri ->
++                uriToNetworkPacket(context, uri, PACKET_TYPE_SHARE_REQUEST) ?: run {
++                    DmonTransferHistory.record(context, device.deviceId,
++                        context.getString(R.string.dmon_selected_file), false, -1, "source")
++                    null
++                }
++            }
++            if (packets.size != uniqueUris.size) {
++                Handler(Looper.getMainLooper()).post {
++                    Toast.makeText(context, R.string.dmon_transfer_source, Toast.LENGTH_LONG).show()
++                }
++            }
+             if (packets.isEmpty()) {
+                 return
+             }
+@@ -247,7 +277,7 @@ class SharePlugin : Plugin() {
+                 return
+             }
+ 
+-            val job = CompositeUploadFileJob(device, ::jobDone)
++            val job = CompositeUploadFileJob(device, ::jobDone, feedback)
+             job.addNetworkPackets(packets)
+             uploadFileJob = job
+             job.start()
+@@ -288,10 +318,11 @@ class SharePlugin : Plugin() {
+ 
+     override val supportedPacketTypes= arrayOf(
+         PACKET_TYPE_SHARE_REQUEST,
+-        PACKET_TYPE_SHARE_REQUEST_UPDATE
++        PACKET_TYPE_SHARE_REQUEST_UPDATE,
++        DmonShareFeedback.RESULT,
+     )
+ 
+-    override val outgoingPacketTypes = arrayOf(PACKET_TYPE_SHARE_REQUEST)
++    override val outgoingPacketTypes = arrayOf(PACKET_TYPE_SHARE_REQUEST, DmonShareFeedback.CHECK)
+ 
+     override val optionalPermissions =
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
 diff --git a/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt b/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt
-index b9bde72..999357b 100644
+index b9bde72..aafe085 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt
-@@ -37,6 +37,7 @@ import org.kde.kdeconnect.extensions.setupBottomPadding
+@@ -37,6 +37,9 @@ import org.kde.kdeconnect.extensions.setupBottomPadding
  import org.kde.kdeconnect.helpers.security.SslHelper
  import org.kde.kdeconnect.plugins.Plugin
  import org.kde.kdeconnect.plugins.battery.BatteryPlugin
 +import org.kde.kdeconnect.plugins.share.DmonTransferHistory
++import org.kde.kdeconnect.plugins.share.SharePlugin
++import org.kde.kdeconnect.plugins.Plugin.Companion.getPluginKey
  import org.kde.kdeconnect.plugins.connectivityreport.ConnectivityReportPlugin
  import org.kde.kdeconnect.ui.compose.KdeTheme
  import org.kde.kdeconnect.ui.compose.screen.device.DeviceErrorScreen
-@@ -149,6 +150,7 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
+@@ -149,6 +152,7 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
                          // Remove listener so buttons don't show for an instant before changing the view
                          removePairingCallback(pairingCallback)
                          removePluginsChangedListener(pluginsChangedListener)
@@ -469,7 +739,7 @@ index b9bde72..999357b 100644
                          unpair()
                      }
                      (activity as? MainActivity)?.onDeviceSelected(null)
-@@ -243,8 +245,12 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
+@@ -243,8 +247,12 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
                      when (device.pairStatus) {
                          PairingHandler.PairState.Paired -> {
                              if (device.isReachable) {
@@ -484,21 +754,26 @@ index b9bde72..999357b 100644
                                  val pluginsNeedPermissions =
                                      device.pluginsWithoutPermissions.values.filter { plugin ->
                                          device.isPluginEnabled(plugin.pluginKey)
-@@ -254,6 +260,8 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
+@@ -253,7 +261,13 @@ class DeviceFragment : BaseFragment<ActivityDeviceBinding>() {
+                                     device.pluginsWithoutOptionalPermissions.values.filter { plugin ->
                                          device.isPluginEnabled(plugin.pluginKey)
                                      }
++                                val fileSharingKey = getPluginKey(SharePlugin::class.java)
                                  PluginsScreen(
 +                                    deviceName = device.name,
++                                    onEnableFileSharing = if (fileSharingKey in device.supportedPlugins && !device.isPluginEnabled(fileSharingKey)) {
++                                        { device.setPluginEnabled(fileSharingKey, true) }
++                                    } else null,
 +                                    onPermissions = { startActivity(PluginSettingsActivity.createIntent(requireActivity(), deviceId)) },
                                      pluginsWithButtons = pluginsWithButtons,
                                      pluginsNeedPermissions = pluginsNeedPermissions,
                                      pluginsNeedOptionalPermissions = pluginsNeedOptionalPermissions,
 diff --git a/src/main/java/org/kde/kdeconnect/ui/DmonDockFragment.kt b/src/main/java/org/kde/kdeconnect/ui/DmonDockFragment.kt
 new file mode 100644
-index 0000000..4dd55f0
+index 0000000..4abe1d2
 --- /dev/null
 +++ b/src/main/java/org/kde/kdeconnect/ui/DmonDockFragment.kt
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,168 @@
 +/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
 +package org.kde.kdeconnect.ui
 +
@@ -647,9 +922,10 @@ index 0000000..4dd55f0
 +                                    DmonActionIcon(R.drawable.dmon_ic_transfer)
 +                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
 +                                        Text(entry.name, style = MaterialTheme.typography.titleSmall)
-+                                        val direction = stringResource(if (entry.incoming) R.string.dmon_received else R.string.dmon_sent)
-+                                        val detail = if (entry.bytes < 0) direction else "$direction · ${Formatter.formatShortFileSize(context, entry.bytes)}"
-+                                        Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
++                                        val status = stringResource(DmonTransferHistory.statusLabel(entry.status))
++                                        val detail = if (entry.bytes < 0) status else "$status · ${Formatter.formatShortFileSize(context, entry.bytes)}"
++                                        Text(detail, color = if (entry.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
++                                            style = MaterialTheme.typography.bodySmall)
 +                                    }
 +                                }
 +                            }
@@ -1031,10 +1307,10 @@ index 4d3c057..682cac4 100644
      navIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
      navIconDescription: String = "",
 diff --git a/src/main/java/org/kde/kdeconnect/ui/compose/screen/device/PluginsScreen.kt b/src/main/java/org/kde/kdeconnect/ui/compose/screen/device/PluginsScreen.kt
-index 9a2e94e..d900d1a 100644
+index 9a2e94e..4cbba3c 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/compose/screen/device/PluginsScreen.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/compose/screen/device/PluginsScreen.kt
-@@ -7,47 +7,44 @@
+@@ -7,47 +7,45 @@
  package org.kde.kdeconnect.ui.compose.screen.device
  
  import androidx.compose.foundation.clickable
@@ -1088,29 +1364,32 @@ index 9a2e94e..d900d1a 100644
  @Composable
  fun PluginsScreen(
 +    deviceName: String,
++    onEnableFileSharing: (() -> Unit)?,
 +    onPermissions: () -> Unit,
      pluginsWithButtons: List<Plugin.PluginUiButton>,
      pluginsNeedPermissions: List<Plugin>,
      pluginsNeedOptionalPermissions: List<Plugin>,
-@@ -56,6 +53,8 @@ fun PluginsScreen(
+@@ -56,6 +54,9 @@ fun PluginsScreen(
      actionNeedOptionalPermissions: (plugin: Plugin) -> Unit,
  ) {
      PluginsScreenContent(
 +        deviceName = deviceName,
++        onEnableFileSharing = onEnableFileSharing,
 +        onPermissions = onPermissions,
          pluginsWithButtons = pluginsWithButtons,
          pluginsNeedPermissions = pluginsNeedPermissions,
          pluginsNeedOptionalPermissions = pluginsNeedOptionalPermissions,
-@@ -67,6 +66,8 @@ fun PluginsScreen(
+@@ -67,6 +68,9 @@ fun PluginsScreen(
  
  @Composable
  private fun PluginsScreenContent(
 +    deviceName: String,
++    onEnableFileSharing: (() -> Unit)?,
 +    onPermissions: () -> Unit,
      pluginsWithButtons: List<Plugin.PluginUiButton>,
      pluginsNeedPermissions: List<Plugin>,
      pluginsNeedOptionalPermissions: List<Plugin>,
-@@ -74,23 +75,35 @@ private fun PluginsScreenContent(
+@@ -74,23 +78,59 @@ private fun PluginsScreenContent(
      actionNeedPermissions: (plugin: Plugin) -> Unit,
      actionNeedOptionalPermissions: (plugin: Plugin) -> Unit,
  ) {
@@ -1133,22 +1412,46 @@ index 9a2e94e..d900d1a 100644
 -            )
 -            Spacer(modifier = Modifier.padding(vertical = 6.dp))
 +            DmonGlassCard(Modifier.fillMaxWidth(), highlighted = true) {
-+                Column(
++                Row(
 +                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-+                    horizontalAlignment = Alignment.CenterHorizontally,
-+                    verticalArrangement = Arrangement.spacedBy(5.dp),
++                    verticalAlignment = Alignment.CenterVertically,
++                    horizontalArrangement = Arrangement.spacedBy(14.dp),
 +                ) {
-+                    DmonDesktopArtwork(Modifier.size(width = 123.dp, height = 75.dp), connected = true)
-+                    Text(deviceName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-+                    Text(stringResource(R.string.dmon_connected), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
++                    DmonDesktopArtwork(Modifier.size(width = 85.dp, height = 60.dp), connected = true)
++                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
++                        Text(deviceName, maxLines = 2, overflow = TextOverflow.Ellipsis,
++                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
++                        Text(stringResource(R.string.dmon_connected), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
++                    }
 +                }
 +            }
 +            Spacer(Modifier.height(13.dp))
-+            if (pluginsWithButtons.isNotEmpty()) {
++            val fileAction = pluginsWithButtons.firstOrNull { it.iconRes == R.drawable.share_plugin_action_24dp }
++            if (fileAction != null || onEnableFileSharing != null) {
++                val sendOrEnable = if (fileAction != null) ({ onButtonClick(fileAction) }) else onEnableFileSharing
++                DmonGlassCard(Modifier.fillMaxWidth(), onClick = sendOrEnable) {
++                    Row(
++                        Modifier.fillMaxWidth().padding(14.dp),
++                        verticalAlignment = Alignment.CenterVertically,
++                        horizontalArrangement = Arrangement.spacedBy(13.dp),
++                    ) {
++                        DmonActionIcon(R.drawable.dmon_ic_send_file)
++                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
++                            Text(fileAction?.name ?: stringResource(R.string.dmon_enable_file_sharing),
++                                style = MaterialTheme.typography.titleMedium)
++                            Text(stringResource(if (fileAction != null) R.string.dmon_send_files_detail else R.string.dmon_enable_file_sharing_detail),
++                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
++                        }
++                    }
++                }
++                Spacer(Modifier.height(13.dp))
++            }
++            val otherActions = pluginsWithButtons.filter { it !== fileAction }
++            if (otherActions.isNotEmpty()) {
 +                Text(stringResource(R.string.dmon_quick_actions), style = MaterialTheme.typography.titleSmall,
 +                    modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
-+                PluginButtons(pluginsWithButtons, LocalResources.current.getInteger(R.integer.plugins_columns), onButtonClick)
-+            } else {
++                PluginButtons(otherActions, LocalResources.current.getInteger(R.integer.plugins_columns), onButtonClick)
++            } else if (fileAction == null && onEnableFileSharing == null) {
 +                Text(stringResource(R.string.dmon_dashboard_hint), modifier = Modifier.padding(vertical = 8.dp))
 +            }
 +            OutlinedButton(onClick = onPermissions, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -1157,7 +1460,7 @@ index 9a2e94e..d900d1a 100644
              if (pluginsNeedPermissions.isNotEmpty()) {
                  PluginsWithoutPermissions(
                      title = stringResource(id = R.string.plugins_need_permission),
-@@ -116,7 +129,7 @@ private fun PluginButtons(
+@@ -116,7 +156,7 @@ private fun PluginButtons(
      numColumns: Int,
      onButtonClick: (Plugin.PluginUiButton) -> Unit
  ) {
@@ -1166,7 +1469,7 @@ index 9a2e94e..d900d1a 100644
          val buttonIter = buttons.iterator()
  
          while (buttonIter.hasNext()) {
-@@ -144,34 +157,28 @@ private fun PluginButtons(
+@@ -144,34 +184,27 @@ private fun PluginButtons(
      }
  }
  
@@ -1183,7 +1486,6 @@ index 9a2e94e..d900d1a 100644
 -        onClick = onClick
 -    ) {
 +    val icon = when (button.iconRes) {
-+        R.drawable.share_plugin_action_24dp -> R.drawable.dmon_ic_send_file
 +        R.drawable.ic_baseline_content_paste_24 -> R.drawable.dmon_ic_clipboard
 +        R.drawable.mpris_plugin_action_24dp -> R.drawable.dmon_ic_media
 +        R.drawable.touchpad_plugin_action_24dp -> R.drawable.dmon_ic_touchpad
@@ -1215,11 +1517,12 @@ index 9a2e94e..d900d1a 100644
          }
      }
  }
-@@ -215,6 +222,8 @@ private fun PluginsScreenPreview() {
+@@ -215,6 +248,9 @@ private fun PluginsScreenPreview() {
          val pluginsWithoutOptionalPermissions = listOf(mprisPlugin, presenterPlugin)
  
          PluginsScreenContent(
 +            deviceName = "Desktop",
++            onEnableFileSharing = null,
 +            onPermissions = {},
              pluginsWithButtons = pluginsWithButtons.flatMap { plugin -> plugin.getUiButtons() },
              pluginsNeedPermissions = pluginsWithoutPermissions,
@@ -1685,10 +1988,10 @@ index 0000000..ce416de
 +    <color name="dmon_toolbar">#F7F9F4</color>
 +</resources>
 diff --git a/src/main/res/values/strings.xml b/src/main/res/values/strings.xml
-index d7095b8..c89a021 100644
+index d7095b8..50e5b62 100644
 --- a/src/main/res/values/strings.xml
 +++ b/src/main/res/values/strings.xml
-@@ -14,6 +14,31 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+@@ -14,6 +14,43 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
          We really appreciate your translations, but make sure to submit them by working with the proper team!
    -->
      <string name="kde_connect">KDE Connect</string>
@@ -1710,6 +2013,18 @@ index d7095b8..c89a021 100644
 +    <string name="dmon_clear_history">Clear history</string>
 +    <string name="dmon_received">Received</string>
 +    <string name="dmon_sent">Sent</string>
++    <string name="dmon_selected_file">Selected file</string>
++    <string name="dmon_transfer_saved">Saved on desktop</string>
++    <string name="dmon_transfer_disabled">On your desktop, open Dmon Plus → Transfers and enable file sharing.</string>
++    <string name="dmon_transfer_destination">The desktop could not save the file. Check its download folder and free space.</string>
++    <string name="dmon_transfer_filename">The desktop could not accept this filename.</string>
++    <string name="dmon_transfer_source">Android could not read a selected file. Try choosing a local copy.</string>
++    <string name="dmon_transfer_cancelled">Cancelled</string>
++    <string name="dmon_transfer_unconfirmed">The desktop did not confirm delivery. Check Transfers there before trying again.</string>
++    <string name="dmon_transfer_interrupted">The transfer was interrupted. Check the connection and try again.</string>
++    <string name="dmon_send_files_detail">Choose files to send to this computer</string>
++    <string name="dmon_enable_file_sharing">Enable file sharing</string>
++    <string name="dmon_enable_file_sharing_detail">Allow sending and receiving files with this computer</string>
 +    <string name="dmon_connected">Connected</string>
 +    <string name="dmon_permissions">Device permissions</string>
 +    <string name="dmon_dashboard_hint">Choose what this device can access.</string>
@@ -1779,3 +2094,55 @@ index 75a55d4..90ab092 100644
  
          val content = "still-sent"
          every { clipboardListener.currentContent } returns content
+diff --git a/src/test/java/org/kde/kdeconnect/plugins/share/DmonShareFeedbackTest.kt b/src/test/java/org/kde/kdeconnect/plugins/share/DmonShareFeedbackTest.kt
+new file mode 100644
+index 0000000..1966e06
+--- /dev/null
++++ b/src/test/java/org/kde/kdeconnect/plugins/share/DmonShareFeedbackTest.kt
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++package org.kde.kdeconnect.plugins.share
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++import org.kde.kdeconnect.NetworkPacket
++
++class DmonShareFeedbackTest {
++    @Test
++    fun alreadyReceivedReceiptIsReturnedEvenIfPayloadWriteFails() {
++        val feedback = DmonShareFeedback()
++        val file = NetworkPacket("kdeconnect.share.request")
++        val result = feedback.exchange(file, 0) {
++            feedback.receive(response(file.getString("dmonTransferId"), "destination"))
++            false
++        }
++        assertEquals("destination", result)
++    }
++
++    @Test
++    fun matchingReceiptConfirmsSave() {
++        val feedback = DmonShareFeedback()
++        val file = NetworkPacket("kdeconnect.share.request")
++        val result = feedback.exchange(file, 0) {
++            feedback.receive(response(file.getString("dmonTransferId"), "saved"))
++            true
++        }
++        assertEquals("saved", result)
++    }
++
++    @Test
++    fun receiptForAnotherFileDoesNotConfirmDelivery() {
++        val feedback = DmonShareFeedback()
++        val file = NetworkPacket("kdeconnect.share.request")
++        val result = feedback.exchange(file, 0) {
++            feedback.receive(response("other", "saved"))
++            true
++        }
++        assertEquals("unconfirmed", result)
++    }
++
++    private fun response(id: String, status: String) = NetworkPacket(DmonShareFeedback.RESULT).apply {
++        set("dmonTransferId", id)
++        set("status", status)
++    }
++}

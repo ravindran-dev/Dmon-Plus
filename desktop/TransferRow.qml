@@ -22,7 +22,10 @@ RowLayout {
     }
     function summary() {
         const size = sizeLabel(transfer.bytes)
-        return (transfer.direction === "sent" ? "Desktop → " + transfer.device : transfer.device + " → Desktop") + (size ? " · " + size : "")
+        const direction = transfer.direction === "sent" ? "Desktop → " + transfer.device : transfer.device + " → Desktop"
+        const reasons = {destination: "Could not save to the download folder", filename: "Filename rejected", incomplete: "Transfer interrupted"}
+        const reason = reasons[transfer.reason]
+        return direction + (reason ? " · " + reason : size ? " · " + size : "")
     }
 
     Rectangle {

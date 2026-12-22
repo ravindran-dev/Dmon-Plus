@@ -1,5 +1,13 @@
 # Verification
 
+## Preview 4 transfers and mirroring
+
+The desktop 0.1.0-5 packages and Android 0.1.4 debug APK exchanged files with a paired Android 15 emulator. Android showed the desktop permission error when sharing was disabled. With sharing enabled, the file matched byte for byte and Android displayed the desktop's save receipt. A payload that never started timed out and appeared as interrupted. The next transfer succeeded without a daemon restart. A desktop-to-Android file also matched byte for byte.
+
+The Mirror page launched the scrcpy viewer for the emulator and stopped it through the desktop controls. Android Wireless debugging on physical hardware remains unverified. The CPH2603's Android app was left on its installed version during this round of testing.
+
+The packaged CLI contract test, isolated Linux peer tests and 147 Android unit tests passed.
+
 ## Preview 3 interface refresh
 
 The Android 0.1.3 debug APK was installed on the paired CPH2603. Devices, Transfers, Alerts and Settings opened from the updated dock. The connected dashboard displayed the new file, clipboard and media icons. All 144 Android unit tests passed.

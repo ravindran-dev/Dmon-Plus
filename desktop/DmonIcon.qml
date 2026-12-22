@@ -26,6 +26,7 @@ Canvas {
             overview: "M4 4h7v7H4z M15 4h5v4h-5z M4 15h7v5H4z M15 12h5v8h-5z",
             phone: "M9 3h6q2 0 2 2v14q0 2-2 2H9q-2 0-2-2V5q0-2 2-2z M11 17h2",
             desktop: "M4 5h16q1 0 1 1v10q0 1-1 1H4q-1 0-1-1V6q0-1 1-1z M12 17v4 M8 21h8",
+            mirror: "M3 8V5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-5 M3 17a4 4 0 0 1 4 4 M3 12a9 9 0 0 1 9 9 M3 21h.01",
             plus: "M12 5v14 M5 12h14",
             transfer: "M4 8h15m-4-4 4 4-4 4 M20 16H5m4-4-4 4 4 4",
             message: "M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.8-3.4A8.5 8.5 0 1 1 21 11.5z",

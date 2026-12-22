@@ -102,10 +102,18 @@ index 6864bf7..70e6017 100644
  public Q_SLOTS:
      Q_SCRIPTABLE void forceOnNetworkChange();
 diff --git a/core/device.cpp b/core/device.cpp
-index e502be9..fa15728 100644
+index e502be9..166da80 100644
 --- a/core/device.cpp
 +++ b/core/device.cpp
-@@ -261,6 +261,9 @@ void Device::pairingHandler_incomingPairRequest()
+@@ -21,6 +21,7 @@
+ #include "core_debug.h"
+ #include "daemon.h"
+ #include "dbushelper.h"
++#include "dmonshare.h"
+ #include "kdeconnectconfig.h"
+ #include "kdeconnectplugin.h"
+ #include "networkpacket.h"
+@@ -261,6 +262,9 @@ void Device::pairingHandler_incomingPairRequest()
  void Device::pairingHandler_pairingSuccessful()
  {
      Q_ASSERT(d->m_pairingHandler->pairState() == PairState::Paired);
@@ -115,7 +123,7 @@ index e502be9..fa15728 100644
      KdeConnectConfig::instance().addTrustedDevice(d->m_deviceInfo);
      reloadPlugins(); // Will load/unload plugins
      notifyPairStateChanged();
-@@ -278,6 +281,9 @@ void Device::pairingHandler_unpaired()
+@@ -278,6 +282,9 @@ void Device::pairingHandler_unpaired()
  {
      Q_ASSERT(d->m_pairingHandler->pairState() == PairState::NotPaired);
      qCDebug(KDECONNECT_CORE) << "Unpaired";
@@ -125,7 +133,40 @@ index e502be9..fa15728 100644
      KdeConnectConfig::instance().removeTrustedDevice(id());
      reloadPlugins(); // Will load/unload plugins
      notifyPairStateChanged();
-@@ -468,16 +474,19 @@ void Device::setPluginEnabled(const QString &pluginName, bool enabled)
+@@ -388,6 +395,22 @@ void Device::privateReceivedPacket(const NetworkPacket &np)
+     if (np.type() == PACKET_TYPE_PAIR) {
+         d->m_pairingHandler->packetReceived(np);
+     } else if (isPaired()) {
++        const auto replyToShare = [this, &np](const QString &status) {
++            const auto token = DmonShare::token(np);
++            if (DmonShare::canReply(this, token)) {
++                auto response = DmonShare::reply(token, status);
++                sendPacket(response);
++            }
++        };
++        if (np.type() == DmonShare::check) {
++            if (np.payload()) {
++                np.payload()->close();
++                return;
++            }
++            const bool sharing = loadedPlugins().contains(QStringLiteral("kdeconnect_share"));
++            replyToShare(sharing ? QStringLiteral("ready") : QStringLiteral("disabled"));
++            return;
++        }
+         const QList<KdeConnectPlugin *> plugins = d->m_pluginsByIncomingCapability.values(np.type());
+         if (plugins.isEmpty()) {
+             qWarning() << "discarding unsupported packet" << np.type() << "for" << name();
+@@ -396,6 +419,9 @@ void Device::privateReceivedPacket(const NetworkPacket &np)
+             if (np.payload()) {
+                 np.payload()->close();
+             }
++            if (np.type() == QLatin1String("kdeconnect.share.request") && np.has(QStringLiteral("filename"))) {
++                replyToShare(QStringLiteral("disabled"));
++            }
+         }
+         for (KdeConnectPlugin *plugin : plugins) {
+             plugin->receivePacket(np);
+@@ -468,16 +494,19 @@ void Device::setPluginEnabled(const QString &pluginName, bool enabled)
  
      const QString enabledKey = pluginName + QStringLiteral("Enabled");
      pluginStates.writeEntry(enabledKey, enabled);
@@ -160,6 +201,96 @@ index ea293ce..6548fba 100644
      Q_SCRIPTABLE void pluginsChanged();
      Q_SCRIPTABLE void linksChanged();
      Q_SCRIPTABLE void reachableChanged(bool reachable);
+diff --git a/core/dmonshare.h b/core/dmonshare.h
+new file mode 100644
+index 0000000..12a2f57
+--- /dev/null
++++ b/core/dmonshare.h
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
++#pragma once
++
++#include "device.h"
++#include "networkpacket.h"
++
++#include <QRegularExpression>
++
++namespace DmonShare
++{
++inline const auto check = QStringLiteral("dmon.share.check");
++inline const auto result = QStringLiteral("dmon.share.result");
++inline const auto tokenField = QStringLiteral("dmonTransferId");
++
++inline QString token(const NetworkPacket &packet)
++{
++    static const QRegularExpression uuid(QStringLiteral("^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"));
++    const auto value = packet.get<QString>(tokenField);
++    return uuid.match(value).hasMatch() ? value : QString();
++}
++
++inline bool canReply(const Device *device, const QString &token)
++{
++    return !token.isEmpty() && device->isPaired() && device->isReachable();
++}
++
++inline NetworkPacket reply(const QString &token, const QString &status)
++{
++    return NetworkPacket(result, {{tokenField, token}, {QStringLiteral("status"), status}});
++}
++}
+diff --git a/core/filetransferjob.cpp b/core/filetransferjob.cpp
+index 5e26095..59f0ae6 100644
+--- a/core/filetransferjob.cpp
++++ b/core/filetransferjob.cpp
+@@ -12,6 +12,7 @@
+ #include <QDebug>
+ #include <QFileInfo>
+ #include <QNetworkAccessManager>
++#include <QTimer>
+ #include <qalgorithms.h>
+ 
+ #include <KFileUtils>
+@@ -77,6 +78,17 @@ void FileTransferJob::doStart()
+         startTransfer();
+ 
+     connect(m_origin.data(), &QIODevice::readyRead, this, &FileTransferJob::startTransfer);
++    QTimer::singleShot(std::chrono::seconds(15), this, [this] {
++        // The network reply only exists after the first bytes arrive. If the
++        // sender never supplies them, finish this job so the next file can run.
++        if (m_reply || error()) {
++            return;
++        }
++        setError(KJob::UserDefinedError);
++        setErrorText(i18n("The sender did not start the transfer."));
++        m_origin->close();
++        emitResult();
++    });
+ }
+ 
+ void FileTransferJob::startTransfer()
+diff --git a/core/kdeconnectconfig.cpp b/core/kdeconnectconfig.cpp
+index 2462f4c..e40286d 100644
+--- a/core/kdeconnectconfig.cpp
++++ b/core/kdeconnectconfig.cpp
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "kdeconnectconfig.h"
++#include "dmonshare.h"
+ 
+ #include <KLocalizedString>
+ 
+@@ -135,8 +136,9 @@ QSslKey KdeConnectConfig::privateKey()
+ 
+ DeviceInfo KdeConnectConfig::deviceInfo()
+ {
+-    const auto incoming = PluginLoader::instance()->incomingCapabilities();
++    auto incoming = PluginLoader::instance()->incomingCapabilities();
+     const auto outgoing = PluginLoader::instance()->outgoingCapabilities();
++    incoming.append(DmonShare::check);
+     return DeviceInfo(deviceId(),
+                       certificate(),
+                       name(),
 diff --git a/core/pluginloader.cpp b/core/pluginloader.cpp
 index 89c92da..1c82e5b 100644
 --- a/core/pluginloader.cpp
@@ -420,8 +551,22 @@ index efcce8c..7f816d1 100644
      KF6::Notifications
      KF6::I18n
      KF6::GuiAddons
+diff --git a/plugins/share/kdeconnect_share.json b/plugins/share/kdeconnect_share.json
+index 02e3ec3..859a415 100644
+--- a/plugins/share/kdeconnect_share.json
++++ b/plugins/share/kdeconnect_share.json
+@@ -141,7 +141,8 @@
+     },
+     "X-KdeConnect-OutgoingPacketType": [
+         "kdeconnect.share.request",
+-        "kdeconnect.share.request.update"
++        "kdeconnect.share.request.update",
++        "dmon.share.result"
+     ],
+     "X-KdeConnect-SupportedPacketType": [
+         "kdeconnect.share.request"
 diff --git a/plugins/share/shareplugin.cpp b/plugins/share/shareplugin.cpp
-index 0559be7..c13df80 100644
+index 0559be7..977b51a 100644
 --- a/plugins/share/shareplugin.cpp
 +++ b/plugins/share/shareplugin.cpp
 @@ -14,6 +14,17 @@
@@ -442,7 +587,15 @@ index 0559be7..c13df80 100644
  
  #include <KApplicationTrader>
  #include <KIO/Job>
-@@ -35,15 +46,31 @@ SharePlugin::SharePlugin(QObject *parent, const QVariantList &args)
+@@ -26,6 +37,7 @@
+ #include <KSystemClipboard>
+ 
+ #include "core/daemon.h"
++#include "core/dmonshare.h"
+ #include "core/filetransferjob.h"
+ #include "plugin_share_debug.h"
+ 
+@@ -35,15 +47,31 @@ SharePlugin::SharePlugin(QObject *parent, const QVariantList &args)
      : KdeConnectPlugin(parent, args)
      , m_compositeJob()
  {
@@ -475,7 +628,16 @@ index 0559be7..c13df80 100644
      }
  
      KJob *job = KIO::mkpath(dir);
-@@ -67,10 +94,84 @@ QUrl SharePlugin::getFileDestination(const QString filename) const
+@@ -60,17 +88,92 @@ QUrl SharePlugin::getFileDestination(const QString filename) const
+     const QDir destDir(destinationDir().toLocalFile());
+     const QString dir = QDir::cleanPath(destDir.absolutePath());
+     const QString filePath = QDir::cleanPath(destDir.absoluteFilePath(filename));
+-    if (!filePath.startsWith(dir + QStringLiteral("/"))) {
++    const auto prefix = dir.endsWith(QLatin1Char('/')) ? dir : dir + QLatin1Char('/');
++    if (!filePath.startsWith(prefix)) {
+         qCWarning(KDECONNECT_PLUGIN_SHARE) << "Directory traversal detected";
+         return QUrl();
+     }
      return QUrl::fromLocalFile(filePath);
  }
  
@@ -493,7 +655,9 @@ index 0559be7..c13df80 100644
 +}
 +
 +bool SharePlugin::setDestination(const QString &directory)
-+{
+ {
+-    int idx = filename.lastIndexOf(QLatin1Char('/'));
+-    return idx >= 0 ? filename.mid(idx + 1) : filename;
 +    const QFileInfo info(directory);
 +    if (!info.isAbsolute() || !info.isDir() || !info.isWritable()) {
 +        return false;
@@ -540,9 +704,7 @@ index 0559be7..c13df80 100644
 +}
 +
 +static void recordTransfer(const QVariantMap &details)
- {
--    int idx = filename.lastIndexOf(QLatin1Char('/'));
--    return idx >= 0 ? filename.mid(idx + 1) : filename;
++{
 +    const auto directory = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + QStringLiteral("/dmon-plus");
 +    if (!QDir().mkpath(directory)) {
 +        return;
@@ -563,9 +725,12 @@ index 0559be7..c13df80 100644
  }
  
  void SharePlugin::setDateModified(const QUrl &destination, const qint64 timestamp)
-@@ -99,64 +200,39 @@ void SharePlugin::setDateCreated(const QUrl &destination, const qint64 timestamp
+@@ -97,66 +200,63 @@ void SharePlugin::setDateCreated(const QUrl &destination, const qint64 timestamp
+     receivedFile.setFileTime(QDateTime::fromMSecsSinceEpoch(timestamp), QFileDevice::FileTime(QFileDevice::FileBirthTime));
+ }
  
- void SharePlugin::receivePacket(const NetworkPacket &np)
+-void SharePlugin::receivePacket(const NetworkPacket &np)
++void SharePlugin::sendReceipt(const QString &token, const QString &status)
  {
 -    /*
 -        //TODO: Write a test like this
@@ -586,23 +751,45 @@ index 0559be7..c13df80 100644
 -    */
 -
 -    qCDebug(KDECONNECT_PLUGIN_SHARE) << "File transfer";
--
++    if (DmonShare::canReply(device(), token)) {
++        auto response = DmonShare::reply(token, status);
++        sendPacket(response);
++    }
++}
+ 
++void SharePlugin::receivePacket(const NetworkPacket &np)
++{
      if (np.hasPayload() || np.has(QStringLiteral("filename"))) {
-         //         qCDebug(KDECONNECT_PLUGIN_SHARE) << "receiving file" << filename << "in" << dir << "into" << destination;
+-        //         qCDebug(KDECONNECT_PLUGIN_SHARE) << "receiving file" << filename << "in" << dir << "into" << destination;
 -        const QString filename = cleanFilename(np.get<QString>(QStringLiteral("filename"), QString::number(QDateTime::currentMSecsSinceEpoch())));
 +        const QString filename = np.get<QString>(QStringLiteral("filename"));
++        const auto token = DmonShare::token(np);
++        const auto reject = [this, &np, &token](const QString &name, const QString &reason) {
++            sendReceipt(token, reason);
++            if (np.payload()) {
++                np.payload()->close();
++            }
++            recordTransfer({{QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
++                {QStringLiteral("name"), name}, {QStringLiteral("device"), device()->name()}, {QStringLiteral("deviceId"), device()->id()},
++                {QStringLiteral("direction"), QStringLiteral("received")}, {QStringLiteral("state"), QStringLiteral("error")},
++                {QStringLiteral("reason"), reason}, {QStringLiteral("bytes"), 0},
++                {QStringLiteral("at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
++        };
 +        if (!validFilename(filename)) {
++            reject(i18n("Incoming file"), QStringLiteral("filename"));
 +            return;
 +        }
          const QUrl destination = getFileDestination(filename);
 -        if (destination.isEmpty()) {
 +        if (!destination.isLocalFile()) {
++            reject(filename, QStringLiteral("destination"));
 +            return;
 +        }
 +        const qint64 dateCreated = np.get<qint64>(QStringLiteral("creationTime"), 0);
 +        const qint64 dateModified = np.get<qint64>(QStringLiteral("lastModified"), 0);
 +        auto staging = std::make_shared<QTemporaryDir>(QFileInfo(destination.toLocalFile()).path() + QStringLiteral("/.dmon-plus-XXXXXX"));
 +        if (!staging->isValid()) {
++            reject(filename, QStringLiteral("destination"));
              return;
          }
 -        const qint64 dateCreated = np.get<qint64>(QStringLiteral("creationTime"), QDateTime::currentMSecsSinceEpoch());
@@ -626,7 +813,7 @@ index 0559be7..c13df80 100644
 -            finished(job, dateCreated, dateModified, open);
 -        });
 +        connect(job, &KJob::finished, this, [staging](KJob *) {});
-+        trackReceive(job, destination, np.payloadSize(), dateCreated, dateModified);
++        trackReceive(job, destination, np.payloadSize(), dateCreated, dateModified, token);
          m_compositeJob->addSubjob(job);
 -
          if (!m_compositeJob->isRunning()) {
@@ -642,7 +829,7 @@ index 0559be7..c13df80 100644
          QUrl url;
          QStringList lines = text.split(QStringLiteral("\n"), Qt::SkipEmptyParts);
          if (lines.count()) {
-@@ -165,8 +241,8 @@ void SharePlugin::receivePacket(const NetworkPacket &np)
+@@ -165,8 +265,8 @@ void SharePlugin::receivePacket(const NetworkPacket &np)
  
          KNotification *notif = new KNotification(QStringLiteral("textShareReceived"));
          notif->setComponentName(QStringLiteral("kdeconnect"));
@@ -653,7 +840,7 @@ index 0559be7..c13df80 100644
  
          auto openTextEditor = [this, text, notif] {
              KService::Ptr service = KApplicationTrader::preferredService(QStringLiteral("text/plain"));
-@@ -216,28 +292,120 @@ void SharePlugin::receivePacket(const NetworkPacket &np)
+@@ -216,28 +316,126 @@ void SharePlugin::receivePacket(const NetworkPacket &np)
          notif->sendEvent();
  
      } else if (np.has(QStringLiteral("url"))) {
@@ -683,10 +870,16 @@ index 0559be7..c13df80 100644
 +        result.append(transfer.details);
      }
 +    return result;
++}
++
++bool SharePlugin::cancelTransfer(const QString &id)
++{
++    const auto job = m_active.value(id).batch;
++    return job && job->kill(KJob::EmitResult);
  }
  
 -void SharePlugin::finished(KJob *job, const qint64 dateCreated, const qint64 dateModified, const bool open)
-+bool SharePlugin::cancelTransfer(const QString &id)
++QString SharePlugin::track(KJob *job, KJob *batch, const QString &name, qint64 size, bool outgoing)
  {
 -    FileTransferJob *ftjob = qobject_cast<FileTransferJob *>(job);
 -    if (ftjob && !job->error()) {
@@ -696,12 +889,6 @@ index 0559be7..c13df80 100644
 -        qCDebug(KDECONNECT_PLUGIN_SHARE) << "File transfer finished." << ftjob->destination();
 -        if (open) {
 -            QDesktopServices::openUrl(ftjob->destination());
-+    const auto job = m_active.value(id).batch;
-+    return job && job->kill(KJob::EmitResult);
-+}
-+
-+QString SharePlugin::track(KJob *job, KJob *batch, const QString &name, qint64 size, bool outgoing)
-+{
 +    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 +    const auto title = outgoing ? i18n("Sending %1", name) : i18n("Receiving %1", name);
 +    const auto pulseId = pulse(QStringLiteral("task.begin"), {{QStringLiteral("title"), title},
@@ -758,11 +945,11 @@ index 0559be7..c13df80 100644
 +    Q_EMIT transfersChanged();
 +}
 +
-+void SharePlugin::trackReceive(KJob *job, const QUrl &destination, qint64 size, qint64 created, qint64 modified)
++void SharePlugin::trackReceive(KJob *job, const QUrl &destination, qint64 size, qint64 created, qint64 modified, const QString &token)
 +{
 +    const auto name = destination.fileName();
 +    const auto id = track(job, m_compositeJob, name, size, false);
-+    connect(job, &KJob::finished, this, [this, destination, name, id, created, modified](KJob *finished) {
++    connect(job, &KJob::finished, this, [this, destination, name, id, created, modified, token](KJob *finished) {
 +        auto *transfer = static_cast<FileTransferJob *>(finished);
 +        QString target = destination.toLocalFile();
 +        bool saved = false;
@@ -785,13 +972,19 @@ index 0559be7..c13df80 100644
 +            Daemon::instance()->reportError(i18n("Could not save received file"), name);
 +        }
 +        const auto state = saved ? QStringLiteral("done") : (finished->error() == KJob::KilledJobError ? QStringLiteral("cancelled") : QStringLiteral("error"));
++        const auto receipt = saved ? QStringLiteral("saved") : state == QLatin1String("cancelled") ? state
++            : finished->error() ? QStringLiteral("incomplete") : QStringLiteral("destination");
++        if (!saved && m_active.contains(id)) {
++            m_active[id].details.insert(QStringLiteral("reason"), receipt);
++        }
++        sendReceipt(token, receipt);
 +        finishTransfer(id, state, saved ? QFileInfo(target).fileName() : name, saved ? QFileInfo(target).size() : 0);
 +    });
  }
  
  void SharePlugin::openDestinationFolder()
 diff --git a/plugins/share/shareplugin.h b/plugins/share/shareplugin.h
-index c5406d3..f32675e 100644
+index c5406d3..578db24 100644
 --- a/plugins/share/shareplugin.h
 +++ b/plugins/share/shareplugin.h
 @@ -7,6 +7,7 @@
@@ -813,7 +1006,7 @@ index c5406d3..f32675e 100644
      Q_SCRIPTABLE void shareText(const QString &text);
      Q_SCRIPTABLE void openFile(const QString &file)
      {
-@@ -42,14 +47,23 @@ private Q_SLOTS:
+@@ -42,14 +47,24 @@ private Q_SLOTS:
  
  Q_SIGNALS:
      Q_SCRIPTABLE void shareReceived(const QString &url);
@@ -821,7 +1014,8 @@ index c5406d3..f32675e 100644
  
  private:
 -    void finished(KJob *job, const qint64 dateCreated, const qint64 dateModified, const bool open);
-+    void trackReceive(KJob *job, const QUrl &destination, qint64 size, qint64 dateCreated, qint64 dateModified);
++    void sendReceipt(const QString &token, const QString &status);
++    void trackReceive(KJob *job, const QUrl &destination, qint64 size, qint64 dateCreated, qint64 dateModified, const QString &token);
 +    QString track(KJob *job, KJob *batch, const QString &name, qint64 size, bool outgoing);
 +    void finishTransfer(const QString &id, const QString &state, const QString &name, qint64 bytes);
      void shareUrl(const QUrl &url, bool open);
