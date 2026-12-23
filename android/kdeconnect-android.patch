@@ -1,5 +1,5 @@
 diff --git a/build.gradle.kts b/build.gradle.kts
-index befd003..0aeb155 100644
+index befd003..174d4d3 100644
 --- a/build.gradle.kts
 +++ b/build.gradle.kts
 @@ -39,11 +39,11 @@ android {
@@ -12,8 +12,8 @@ index befd003..0aeb155 100644
          targetSdk = 37
 -        versionCode = 13706
 -        versionName = "1.37.6"
-+        versionCode = 5
-+        versionName = "0.1.4"
++        versionCode = 6
++        versionName = "0.1.5"
          proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
      }
      buildFeatures {
@@ -43,7 +43,7 @@ index 5f1df33..353b71b 100644
 -rootProject.name = "kdeconnect-android"
 +rootProject.name = "dmon-plus-android"
 diff --git a/src/main/AndroidManifest.xml b/src/main/AndroidManifest.xml
-index dd58a5c..e79ffb5 100644
+index dd58a5c..b9a6a1d 100644
 --- a/src/main/AndroidManifest.xml
 +++ b/src/main/AndroidManifest.xml
 @@ -73,9 +73,9 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
@@ -59,7 +59,28 @@ index dd58a5c..e79ffb5 100644
          android:banner="@mipmap/ic_launcher_banner"
          android:supportsRtl="true"
          android:allowBackup="false"
-@@ -469,7 +469,7 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+@@ -395,20 +395,6 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+                 <action android:name="android.service.chooser.ChooserTargetService" />
+             </intent-filter>
+         </service>
+-        <service
+-            android:name="org.kde.kdeconnect.KdeConnectAccessibilityService"
+-            android:exported="true"
+-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+-            tools:ignore="AccessibilityPolicy">
+-            <intent-filter>
+-                <action android:name="android.accessibilityservice.AccessibilityService" />
+-            </intent-filter>
+-            <meta-data
+-                android:name="android.accessibilityservice"
+-                android:resource="@xml/mouse_receiver_service" />
+-        </service>
+-
+-
+         <activity
+             android:name="org.kde.kdeconnect.plugins.digitizer.DigitizerActivity"
+             android:configChanges="orientation|screenSize"
+@@ -469,7 +455,7 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
          </service>
  
          <service android:name="org.kde.kdeconnect.plugins.runcommand.RunCommandControlsProviderService"
@@ -81,6 +102,329 @@ index c895078..08c03d0 100644
          return TrustedDevices.getDeviceSettings(context, deviceId).getBoolean(pluginKey, enabledByDefault)
      }
  
+diff --git a/src/main/java/org/kde/kdeconnect/KdeConnectAccessibilityService.kt b/src/main/java/org/kde/kdeconnect/KdeConnectAccessibilityService.kt
+deleted file mode 100644
+index 6b5335f..0000000
+--- a/src/main/java/org/kde/kdeconnect/KdeConnectAccessibilityService.kt
++++ /dev/null
+@@ -1,317 +0,0 @@
+-/*
+- * SPDX-FileCopyrightText: 2021 SohnyBohny <sohny.bean@streber24.de>
+- *
+- * SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+- */
+-
+-package org.kde.kdeconnect
+-
+-import android.accessibilityservice.AccessibilityService
+-import android.accessibilityservice.GestureDescription
+-import android.accessibilityservice.GestureDescription.StrokeDescription
+-import android.content.res.Configuration
+-import android.graphics.Path
+-import android.graphics.PixelFormat
+-import android.os.Build
+-import android.os.Handler
+-import android.os.Looper
+-import android.util.DisplayMetrics
+-import android.util.Log
+-import android.view.Gravity
+-import android.view.View
+-import android.view.ViewConfiguration
+-import android.view.WindowManager
+-import android.view.WindowManager.LayoutParams
+-import android.view.accessibility.AccessibilityEvent
+-import android.view.accessibility.AccessibilityNodeInfo
+-import android.widget.ImageView
+-import androidx.annotation.RequiresApi
+-import androidx.core.content.getSystemService
+-import androidx.core.math.MathUtils.clamp
+-import org.kde.kdeconnect.plugins.inputdevicesreceiver.InputDevicesReceiverPlugin.Cursor
+-import org.kde.kdeconnect_tp.R
+-import java.util.ArrayDeque
+-import java.util.Deque
+-import kotlin.math.abs
+-import kotlin.math.sign
+-
+-open class KdeConnectAccessibilityService : AccessibilityService() {
+-
+-    // Position of the center of the cursor
+-    private var x = 0
+-    private var y = 0
+-
+-    private lateinit var windowManager : WindowManager
+-
+-    private var cursorView : View? = null
+-    private val cursorLayout = LayoutParams(
+-        LayoutParams.WRAP_CONTENT,
+-        LayoutParams.WRAP_CONTENT,
+-        LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+-        LayoutParams.FLAG_DISMISS_KEYGUARD or LayoutParams.FLAG_NOT_FOCUSABLE
+-                or LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_FULLSCREEN
+-                or LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+-        PixelFormat.TRANSLUCENT
+-    ).apply {
+-        // allow cursor to move over status bar on devices having a display cutout
+-        // https://developer.android.com/guide/topics/display-cutout/#render_content_in_short_edge_cutout_areas
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+-            layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+-        }
+-        gravity = Gravity.START or Gravity.TOP
+-    }
+-
+-    private val runHandler = Handler(Looper.getMainLooper())
+-    private val hideRunnable = Runnable {
+-        cursorView?.visibility = View.GONE
+-        Log.i("KdeConnectAccessibilityService", "Hiding pointer due to inactivity")
+-    }
+-
+-    private var swipeStoke: StrokeDescription? = null
+-    private var scrollSum = 0.0
+-
+-    private var cursorHalfWidth = 0
+-    private var cursorHalfHeight = 0
+-
+-    private var screenWidth = 0
+-    private var screenHeight = 0
+-
+-    override fun onCreate() {
+-        super.onCreate()
+-        windowManager = getSystemService<WindowManager>()!!
+-        instance = this
+-        Log.i("KdeConnectAccessibilityService", "created")
+-    }
+-
+-    override fun onServiceConnected() {
+-        cursorView = View.inflate(baseContext, R.layout.mouse_receiver_cursor, null).apply {
+-            // https://developer.android.com/training/system-ui/navigation.html#behind
+-            systemUiVisibility = (View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+-            visibility = View.GONE
+-            // GONE views don't get measured, but we need the size to center the cursor on x/y
+-            measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+-            cursorHalfHeight = measuredHeight / 2
+-            cursorHalfWidth = measuredWidth / 2
+-        }
+-        try {
+-            windowManager.addView(cursorView, cursorLayout)
+-        } catch (e: WindowManager.BadTokenException) {
+-            Log.e("KdeConnectAccessibilityService", "Could not add cursor overlay", e)
+-            cursorView = null
+-        }
+-
+-        val displayMetrics = DisplayMetrics()
+-        windowManager.defaultDisplay?.getMetrics(displayMetrics)
+-        x = displayMetrics.widthPixels / 2
+-        y = displayMetrics.heightPixels / 2
+-
+-        updateScreenBounds()
+-    }
+-
+-    override fun onConfigurationChanged(newConfig: Configuration) {
+-        super.onConfigurationChanged(newConfig)
+-        updateScreenBounds()
+-    }
+-
+-    private fun updateScreenBounds() {
+-        val displayMetrics = DisplayMetrics()
+-        windowManager.defaultDisplay?.getRealMetrics(displayMetrics)
+-        screenWidth = displayMetrics.widthPixels
+-        screenHeight = displayMetrics.heightPixels
+-    }
+-
+-    private fun hideAfter5Seconds() {
+-        hide(5000)
+-    }
+-
+-    fun hide(delayMillis: Int) {
+-        runHandler.removeCallbacks(hideRunnable)
+-        runHandler.postDelayed(hideRunnable, delayMillis.toLong())
+-    }
+-
+-    fun moveView(dx: Int, dy: Int) {
+-        x = clamp(x + dx, 0, screenWidth)
+-        y = clamp(y + dy, 0, screenHeight)
+-
+-        // Position the cursor view by its top-left corner
+-        cursorLayout.x = x - cursorHalfWidth
+-        cursorLayout.y = y - cursorHalfHeight
+-
+-        // Hack for InputDevicesReceiver
+-        Cursor.x = x
+-        Cursor.y = y
+-
+-        Handler(mainLooper).post {
+-            try {
+-                val cursorView = cursorView ?: return@post
+-                windowManager.updateViewLayout(cursorView, cursorLayout)
+-                cursorView.visibility = View.VISIBLE
+-            } catch (e: IllegalArgumentException) {
+-                e.printStackTrace()
+-            }
+-        }
+-    }
+-
+-    fun move(dx: Int, dy: Int): Boolean {
+-        val fromX = x
+-        val fromY = y
+-
+-        moveView(dx, dy)
+-
+-        hideAfter5Seconds()
+-
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isSwiping()) {
+-            return continueSwipe(fromX, fromY)
+-        }
+-
+-        return true
+-    }
+-
+-    fun setPos(x2: Int, y2: Int): Boolean {
+-        return move(x2 - x, y2 - y)
+-    }
+-
+-    @RequiresApi(api = Build.VERSION_CODES.N)
+-    fun click(): Boolean {
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isSwiping()) {
+-            return stopSwipe()
+-        }
+-
+-        return click(x, y)
+-    }
+-
+-    @RequiresApi(api = Build.VERSION_CODES.N)
+-    fun click(x: Int, y: Int): Boolean {
+-        return dispatchGesture(createClick(x, y, 1 /*ms*/), null, null)
+-    }
+-
+-    @RequiresApi(api = Build.VERSION_CODES.N)
+-    fun longClick(): Boolean {
+-        return dispatchGesture(
+-            createClick(
+-                x, y,
+-                ViewConfiguration.getLongPressTimeout()
+-            ), null, null
+-        )
+-    }
+-
+-    @RequiresApi(api = Build.VERSION_CODES.O)
+-    fun longClickSwipe(): Boolean {
+-        return if (isSwiping()) {
+-            stopSwipe()
+-        } else {
+-            startSwipe()
+-        }
+-    }
+-
+-    private fun isSwiping(): Boolean {
+-        return swipeStoke != null
+-    }
+-
+-    @RequiresApi(api = Build.VERSION_CODES.O)
+-    private fun startSwipe(): Boolean {
+-        assert(swipeStoke == null)
+-        val path = Path()
+-        path.moveTo(x.toFloat(), y.toFloat())
+-        val stroke = StrokeDescription(path, 0, 1, true)
+-        swipeStoke = stroke
+-        val builder = GestureDescription.Builder()
+-        builder.addStroke(stroke)
+-        (cursorView?.findViewById<View>(R.id.mouse_cursor) as? ImageView)?.setImageResource(R.drawable.mouse_pointer_clicked)
+-        return dispatchGesture(builder.build(), null, null)
+-    }
+-
+-    @RequiresApi(api = Build.VERSION_CODES.O)
+-    private fun continueSwipe(fromX: Int, fromY: Int): Boolean {
+-        val currentStroke = swipeStoke ?: return false
+-        val path = Path()
+-        path.moveTo(fromX.toFloat(), fromY.toFloat())
+-        path.lineTo(x.toFloat(), y.toFloat())
+-        val nextStroke = currentStroke.continueStroke(path, 0, 5, true)
+-        swipeStoke = nextStroke
+-        val builder = GestureDescription.Builder()
+-        builder.addStroke(nextStroke)
+-        return dispatchGesture(builder.build(), null, null)
+-    }
+-
+-    @RequiresApi(api = Build.VERSION_CODES.O)
+-    fun stopSwipe(): Boolean {
+-        val path = Path()
+-        path.moveTo(x.toFloat(), y.toFloat())
+-        val stroke = swipeStoke ?: return true
+-        val finalStroke = stroke.continueStroke(path, 0, 1, false)
+-        val builder = GestureDescription.Builder()
+-        builder.addStroke(finalStroke)
+-        swipeStoke = null
+-        (cursorView?.findViewById<View>(R.id.mouse_cursor) as? ImageView)?.setImageResource(R.drawable.mouse_pointer)
+-        return dispatchGesture(builder.build(), null, null)
+-    }
+-
+-    fun scroll(dx: Int, dy: Int): Boolean {
+-        scrollSum += dy.toDouble()
+-        if (sign(dy.toDouble()) != sign(scrollSum)) scrollSum = dy.toDouble()
+-        if (abs(scrollSum) < 500) return false
+-        scrollSum = 0.0
+-
+-        val scrollable = findNodeByAction(
+-            rootInActiveWindow,
+-            if (dy > 0) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD
+-            else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD
+-        ) ?: return false
+-
+-        return scrollable.performAction(
+-            if (dy > 0) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id
+-            else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD.id
+-        )
+-    }
+-
+-    // https://codelabs.developers.google.com/codelabs/developing-android-a11y-service/#6
+-    fun findNodeByAction(
+-        root: AccessibilityNodeInfo?,
+-        action: AccessibilityNodeInfo.AccessibilityAction
+-    ): AccessibilityNodeInfo? {
+-        if (root == null) return null
+-        val deque: Deque<AccessibilityNodeInfo> = ArrayDeque()
+-        deque.add(root)
+-        while (!deque.isEmpty()) {
+-            val node = deque.removeFirst()
+-            if (node.actionList.contains(action)) {
+-                return node
+-            }
+-            for (i in 0 until node.childCount) {
+-                val child = node.getChild(i)
+-                if (child != null) {
+-                    deque.addLast(child)
+-                }
+-            }
+-        }
+-        return null
+-    }
+-
+-    override fun onDestroy() {
+-        cursorView?.let {
+-            windowManager.removeView(it)
+-        }
+-        super.onDestroy()
+-    }
+-
+-    override fun onAccessibilityEvent(ignored: AccessibilityEvent?) { }
+-
+-    override fun onInterrupt() { }
+-
+-    companion object {
+-        var instance: KdeConnectAccessibilityService? = null
+-
+-        @RequiresApi(api = Build.VERSION_CODES.N)
+-        private fun createClick(x: Int, y: Int, duration: Int): GestureDescription {
+-            val clickPath = Path()
+-            clickPath.moveTo(x.toFloat(), y.toFloat())
+-            val clickStroke = StrokeDescription(clickPath, 0, duration.toLong())
+-            val clickBuilder = GestureDescription.Builder()
+-            clickBuilder.addStroke(clickStroke)
+-            return clickBuilder.build()
+-        }
+-    }
+-}
 diff --git a/src/main/java/org/kde/kdeconnect/helpers/DeviceHelper.kt b/src/main/java/org/kde/kdeconnect/helpers/DeviceHelper.kt
 index b382cec..2088666 100644
 --- a/src/main/java/org/kde/kdeconnect/helpers/DeviceHelper.kt
@@ -319,6 +663,894 @@ index 3a70423..974fd21 100644
          }
      }
  
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/inputdevicesreceiver/InputDevicesReceiver.kt b/src/main/java/org/kde/kdeconnect/plugins/inputdevicesreceiver/InputDevicesReceiver.kt
+deleted file mode 100644
+index 3025cb5..0000000
+--- a/src/main/java/org/kde/kdeconnect/plugins/inputdevicesreceiver/InputDevicesReceiver.kt
++++ /dev/null
+@@ -1,142 +0,0 @@
+-/*
+- * SPDX-FileCopyrightText: 2026 Youssef Al-Bor3y <youssefelbor3y@protonmail.com>
+- *
+- * SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+- */
+-package org.kde.kdeconnect.plugins.inputdevicesreceiver
+-
+-import android.hardware.display.DisplayManager
+-import android.os.Build
+-import android.util.DisplayMetrics
+-import android.view.Display
+-import androidx.annotation.RequiresApi
+-import androidx.core.content.getSystemService
+-import org.kde.kdeconnect.NetworkPacket
+-import org.kde.kdeconnect.plugins.Plugin
+-import org.kde.kdeconnect.plugins.PluginFactory.LoadablePlugin
+-import org.kde.kdeconnect.plugins.mousereceiver.MouseReceiverPlugin
+-import org.kde.kdeconnect_tp.R
+-
+-@LoadablePlugin
+-class InputDevicesReceiverPlugin : Plugin() {
+-    // Depends on MouseReceiverPlugin, which requires API 24
+-    override val minSdk: Int = Build.VERSION_CODES.N
+-
+-    override val displayName: String
+-        get() = context.resources.getString(R.string.pref_plugin_inputdevicesreceiver)
+-
+-    override val description: String
+-        get() = context.resources.getString(R.string.pref_plugin_inputdevicesreceiver_desc)
+-
+-    object Cursor {
+-        var enterEdge = NONE_EDGE
+-
+-        // Trying to track cursor position here leads to unexpected behavior that makes our values don't match the actual position,
+-        // so as a workaround, we let `MouseReceiverPlugin` set them for us.
+-        var x = 0
+-        var y = 0
+-    }
+-
+-    private val metrics = DisplayMetrics()
+-    private lateinit var displayManager: DisplayManager
+-    private val displayListener = object : DisplayManager.DisplayListener {
+-        override fun onDisplayAdded(displayId: Int) {}
+-        override fun onDisplayRemoved(displayId: Int) {}
+-        override fun onDisplayChanged(displayId: Int) { resolveDisplaySize() }
+-    }
+-
+-    override fun onCreate() {
+-        // We need to listen to display rotation changes, otherwise unintended behavior will happen
+-        // if the display rotates while we have the cursor.
+-        displayManager = context.getSystemService<DisplayManager>()!!
+-        resolveDisplaySize()
+-        displayManager.registerDisplayListener(displayListener, null)
+-    }
+-
+-    override fun onDestroy() {
+-        displayManager.unregisterDisplayListener(displayListener)
+-    }
+-
+-    private fun resolveDisplaySize() {
+-        @Suppress("DEPRECATION")
+-        displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+-            .getRealMetrics(metrics)
+-    }
+-
+-    private fun release(dx: Int, dy: Int) {
+-        val np = NetworkPacket(PACKET_TYPE_SHAREINPUTDEVICES)
+-
+-        np["releaseDeltax"] = dx
+-        np["releaseDeltay"] = dy
+-
+-        device.sendPacket(np)
+-        Cursor.enterEdge = NONE_EDGE
+-    }
+-
+-    @RequiresApi(api = Build.VERSION_CODES.N)
+-    override fun onPacketReceived(np: NetworkPacket): Boolean {
+-        val mouseReceiverPlugin = device.getPlugin<MouseReceiverPlugin>()
+-
+-        // If we do not have the permission or the MouseReceiverPlugin is disabled (either from the beginning or the user disabled it while the cursor was in our possession),
+-        // we must hand over control to the other end.
+-        if (mouseReceiverPlugin == null) {
+-            Cursor.x = np.getInt("deltax", Cursor.x)
+-            Cursor.y = np.getInt("deltay", Cursor.y)
+-
+-            release(Cursor.x, Cursor.y)
+-            return false
+-        }
+-
+-        if (np.type == PACKET_TYPE_SHAREINPUTDEVICES_REQUEST) {
+-            Cursor.enterEdge = np.getInt("exitEdge")
+-            val dx = np.getInt("deltax")
+-            val dy = np.getInt("deltay")
+-
+-            val packet = NetworkPacket(PACKET_TYPE_MOUSEPAD_REQUEST)
+-
+-            when (Cursor.enterEdge) {
+-                TOP_EDGE -> {
+-                    packet["x"] = dx
+-                    packet["y"] = 1
+-                }
+-                LEFT_EDGE -> {
+-                    packet["x"] = 1
+-                    packet["y"] = dy
+-                }
+-                RIGHT_EDGE -> {
+-                    packet["x"] = metrics.widthPixels - 1
+-                    packet["y"] = dy
+-                }
+-                BOTTOM_EDGE -> {
+-                    packet["x"] = dx
+-                    packet["y"] = metrics.heightPixels - 1
+-                }
+-            }
+-            mouseReceiverPlugin.onPacketReceived(packet)
+-        } else if (np.type == PACKET_TYPE_MOUSEPAD_REQUEST && np.has("dx") && Cursor.enterEdge != NONE_EDGE) {
+-            when (Cursor.enterEdge) {
+-                TOP_EDGE -> if (Cursor.y == 0) release(Cursor.x, 0)
+-                LEFT_EDGE -> if (Cursor.x == 0) release(0, Cursor.y)
+-                RIGHT_EDGE -> if (Cursor.x == metrics.widthPixels) release(0, Cursor.y)
+-                BOTTOM_EDGE -> if (Cursor.y == metrics.heightPixels) release(Cursor.x, 0)
+-            }
+-        }
+-        return true
+-    }
+-
+-    override val supportedPacketTypes: Array<String> = arrayOf(PACKET_TYPE_MOUSEPAD_REQUEST, PACKET_TYPE_SHAREINPUTDEVICES_REQUEST)
+-    override val outgoingPacketTypes: Array<String> = arrayOf(PACKET_TYPE_SHAREINPUTDEVICES)
+-
+-    companion object {
+-        // Those are Qt edges but inverted, so TOP_EDGE is actually Qt::BottomEdge.
+-        private const val TOP_EDGE = 0x00008
+-        private const val LEFT_EDGE = 0x00004
+-        private const val RIGHT_EDGE = 0x00002
+-        private const val BOTTOM_EDGE = 0x00001
+-        private const val NONE_EDGE = 0
+-
+-        private const val PACKET_TYPE_MOUSEPAD_REQUEST = "kdeconnect.mousepad.request"
+-        private const val PACKET_TYPE_SHAREINPUTDEVICES = "kdeconnect.shareinputdevices"
+-        private const val PACKET_TYPE_SHAREINPUTDEVICES_REQUEST = "kdeconnect.shareinputdevices.request"
+-    }
+-}
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/mousereceiver/MouseReceiverPlugin.kt b/src/main/java/org/kde/kdeconnect/plugins/mousereceiver/MouseReceiverPlugin.kt
+deleted file mode 100644
+index 9a9e83f..0000000
+--- a/src/main/java/org/kde/kdeconnect/plugins/mousereceiver/MouseReceiverPlugin.kt
++++ /dev/null
+@@ -1,142 +0,0 @@
+-/*
+- * SPDX-FileCopyrightText: 2021 SohnyBohny <sohny.bean@streber24.de>
+- *
+- * SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+- */
+-package org.kde.kdeconnect.plugins.mousereceiver
+-
+-import android.accessibilityservice.AccessibilityService
+-import android.os.Build
+-import android.provider.Settings
+-import androidx.annotation.RequiresApi
+-import androidx.fragment.app.DialogFragment
+-import org.kde.kdeconnect.KdeConnectAccessibilityService
+-import org.kde.kdeconnect.NetworkPacket
+-import org.kde.kdeconnect.plugins.Plugin
+-import org.kde.kdeconnect.plugins.PluginFactory.LoadablePlugin
+-import org.kde.kdeconnect.ui.StartActivityAlertDialogFragment
+-import org.kde.kdeconnect_tp.R
+-import kotlin.math.ceil
+-import kotlin.math.floor
+-
+-
+-@LoadablePlugin
+-@RequiresApi(api = Build.VERSION_CODES.N)
+-class MouseReceiverPlugin : Plugin() {
+-    override fun checkRequiredPermissions(): Boolean {
+-        return KdeConnectAccessibilityService.instance != null
+-    }
+-
+-    override val permissionExplanationDialog: DialogFragment
+-        get() = StartActivityAlertDialogFragment.Builder()
+-            .setTitle(R.string.mouse_receiver_plugin_description)
+-            .setMessage(R.string.mouse_receiver_no_permissions)
+-            .setPositiveButton(R.string.open_accessibility_settings)
+-            .setNegativeButton(R.string.cancel)
+-            .setIntentAction(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+-            .setReloadPluginsOnResult(true)
+-            .create()
+-
+-    override fun onPacketReceived(np: NetworkPacket): Boolean {
+-        if (getMousePadPacketType(np) != MousePadPacketType.Mouse) {
+-            return false // This packet will be handled by the remotekeyboard instead, silently ignore
+-        }
+-
+-        val dx = np.getDouble("dx", 0.toDouble()).let { if (it < 0) floor(it) else ceil(it) }.toInt()
+-        val dy = np.getDouble("dy", 0.toDouble()).let { if (it < 0) floor(it) else ceil(it) }.toInt()
+-        val x = np.getInt("x", 0)
+-        val y = np.getInt("y", 0)
+-
+-        val isSingleClick = np.getBoolean("singleclick", false)
+-        val isDoubleClick = np.getBoolean("doubleclick", false)
+-        val isMiddleClick = np.getBoolean("middleclick", false)
+-        val isForwardClick = np.getBoolean("forwardclick", false)
+-        val isBackClick = np.getBoolean("backclick", false)
+-
+-        val isRightClick = np.getBoolean("rightclick", false)
+-        val isSingleHold = np.getBoolean("singlehold", false)
+-        val isSingleRelease = np.getBoolean("singlerelease", false)
+-        val isScroll = np.getBoolean("scroll", false)
+-
+-        when {
+-            isSingleClick -> {
+-                KdeConnectAccessibilityService.instance?.click()
+-            }
+-            isDoubleClick -> { // left & right
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+-            }
+-            isMiddleClick -> {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+-            }
+-            isRightClick -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_MENU)
+-            } else {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+-            }
+-            isForwardClick -> {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+-            }
+-            isBackClick -> {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+-            }
+-            isSingleHold -> {
+-                // For drag'n drop
+-                // Log.i("MouseReceiverPlugin", "singleHold")
+-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+-                    KdeConnectAccessibilityService.instance?.longClickSwipe()
+-                } else {
+-                    KdeConnectAccessibilityService.instance?.longClick()
+-                }
+-            }
+-            isSingleRelease -> {
+-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+-                    return KdeConnectAccessibilityService.instance?.stopSwipe() ?: false
+-                }
+-            }
+-            isScroll -> {
+-                // Log.i("MouseReceiverPlugin", "scroll dx: $dx dy: $dy")
+-                KdeConnectAccessibilityService.instance?.scroll(dx, dy) // dx is always 0
+-            }
+-            dx != 0 || dy != 0 -> {
+-                KdeConnectAccessibilityService.instance?.move(dx, dy)
+-            }
+-            x != 0 || y != 0 -> {
+-                KdeConnectAccessibilityService.instance?.setPos(x, y)
+-            }
+-            !np.has("dx") && !np.has("dy") && !np.has("x") && !np.has("y") -> {
+-                // No coordinates => hide pointer (we are on a different screen)
+-                KdeConnectAccessibilityService.instance?.hide(0)
+-            }
+-        }
+-        return true
+-    }
+-
+-    enum class MousePadPacketType {
+-        Keyboard,
+-        Mouse,
+-    }
+-
+-    fun getMousePadPacketType(np: NetworkPacket): MousePadPacketType {
+-        return if (np.has("key") || np.has("specialKey")) {
+-            MousePadPacketType.Keyboard
+-        } else {
+-            MousePadPacketType.Mouse
+-        }
+-    }
+-
+-    override val minSdk: Int = Build.VERSION_CODES.N
+-
+-    override val displayName: String
+-        get() = context.getString(R.string.mouse_receiver_plugin_name)
+-
+-    override val description: String
+-        get() = context.getString(R.string.mouse_receiver_plugin_description)
+-
+-    override val supportedPacketTypes: Array<String> = arrayOf(PACKET_TYPE_MOUSEPAD_REQUEST)
+-
+-    override val outgoingPacketTypes: Array<String> = emptyArray()
+-
+-    companion object {
+-        private const val PACKET_TYPE_MOUSEPAD_REQUEST = "kdeconnect.mousepad.request"
+-    }
+-}
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/remotekeyboard/RemoteKeyboardEnumClass.kt b/src/main/java/org/kde/kdeconnect/plugins/remotekeyboard/RemoteKeyboardEnumClass.kt
+deleted file mode 100644
+index 3e29986..0000000
+--- a/src/main/java/org/kde/kdeconnect/plugins/remotekeyboard/RemoteKeyboardEnumClass.kt
++++ /dev/null
+@@ -1,42 +0,0 @@
+-/*
+- * SPDX-FileCopyrightText: 2026 Johann Specht <sajeg.dev@gmail.com>
+- *
+- * SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+- */
+-
+-package org.kde.kdeconnect.plugins.remotekeyboard
+-
+-enum class SpecialKeys(val value: Int) {
+-    NO_KEY(0),
+-    DEL(1),
+-    TAB(2),
+-    DPAD_LEFT(4),
+-    DPAD_UP(5),
+-    DPAD_RIGHT(6),
+-    DPAD_DOWN(7),
+-    PAGE_UP(8),
+-    PAGE_DOWN(9),
+-    MOVE_HOME(10),
+-    MOVE_END(11),
+-    ENTER(12),
+-    FORWARD_DEL(13),
+-    ESCAPE(14),
+-    SYSRQ(15),
+-    SCROLL_LOCK(16);
+-
+-    companion object {
+-        fun fromInt(value: Int): SpecialKeys {
+-            return try {
+-                entries.first { it.value == value }
+-            } catch (_: NoSuchElementException) {
+-                NO_KEY
+-            }
+-        }
+-    }
+-}
+-
+-enum class Movement {
+-    LINE,
+-    WORD,
+-    CHARACTER;
+-}
+\ No newline at end of file
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/remotekeyboard/RemoteKeyboardPlugin.kt b/src/main/java/org/kde/kdeconnect/plugins/remotekeyboard/RemoteKeyboardPlugin.kt
+deleted file mode 100644
+index ebe4762..0000000
+--- a/src/main/java/org/kde/kdeconnect/plugins/remotekeyboard/RemoteKeyboardPlugin.kt
++++ /dev/null
+@@ -1,498 +0,0 @@
+-/*
+- * SPDX-FileCopyrightText: 2026 Johann Specht <sajeg.dev@gmail.com>
+- *
+- * SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+- */
+-
+-package org.kde.kdeconnect.plugins.remotekeyboard
+-
+-import android.accessibilityservice.AccessibilityService
+-import android.accessibilityservice.AccessibilityServiceInfo
+-import android.os.Build
+-import android.os.Bundle
+-import android.os.SystemClock
+-import android.provider.Settings
+-import android.util.Log
+-import android.view.KeyEvent
+-import android.view.View
+-import android.view.accessibility.AccessibilityManager
+-import android.view.accessibility.AccessibilityNodeInfo
+-import android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT
+-import androidx.annotation.RequiresApi
+-import androidx.core.content.getSystemService
+-import androidx.fragment.app.DialogFragment
+-import org.kde.kdeconnect.KdeConnectAccessibilityService
+-import org.kde.kdeconnect.NetworkPacket
+-import org.kde.kdeconnect.plugins.Plugin
+-import org.kde.kdeconnect.plugins.PluginFactory.LoadablePlugin
+-import org.kde.kdeconnect.plugins.remotekeyboardime.RemoteKeyboardIMEPlugin
+-import org.kde.kdeconnect.plugins.remotekeyboardime.RemoteKeyboardService
+-import org.kde.kdeconnect.ui.StartActivityAlertDialogFragment
+-import org.kde.kdeconnect_tp.R
+-
+-
+-@RequiresApi(Build.VERSION_CODES.O)
+-@LoadablePlugin
+-class RemoteKeyboardPlugin : Plugin() {
+-    override val displayName: String
+-        get() = context.resources.getString(R.string.pref_plugin_remotekeyboard_accessibility)
+-
+-    override val description: String
+-        get() = context.resources.getString(R.string.pref_plugin_remotekeyboard_desc)
+-
+-    override val minSdk: Int = Build.VERSION_CODES.O
+-
+-    override val permissionExplanationDialog: DialogFragment
+-        get() = StartActivityAlertDialogFragment.Builder()
+-            .setTitle(R.string.pref_plugin_remotekeyboard_desc)
+-            .setMessage(R.string.no_permissions_remotekeyboard_accessibility)
+-            .setPositiveButton(R.string.open_accessibility_settings)
+-            .setNegativeButton(R.string.cancel)
+-            .setIntentAction(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+-            .setReloadPluginsOnResult(true)
+-            .create()
+-
+-    companion object {
+-        const val PACKET_TYPE_MOUSEPAD_REQUEST: String = "kdeconnect.mousepad.request"
+-        const val PACKET_TYPE_MOUSEPAD_ECHO: String = "kdeconnect.mousepad.echo"
+-        const val PACKET_TYPE_MOUSEPAD_KEYBOARDSTATE: String = "kdeconnect.mousepad.keyboardstate"
+-
+-        private const val TAG = "RemoteKeyboardPlugin"
+-    }
+-
+-    override fun checkRequiredPermissions(): Boolean {
+-        val accessibilityManager = context.getSystemService<AccessibilityManager>()!!
+-        val enabledServices = accessibilityManager.getEnabledAccessibilityServiceList(
+-            AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+-        )
+-
+-        return enabledServices.any { enabledService ->
+-            val serviceInfo = enabledService.resolveInfo.serviceInfo
+-            serviceInfo.packageName == context.packageName &&
+-                serviceInfo.name == KdeConnectAccessibilityService::class.java.name
+-        }
+-    }
+-
+-    override fun onCreate() {
+-        val np = NetworkPacket(PACKET_TYPE_MOUSEPAD_KEYBOARDSTATE)
+-        np["state"] = true
+-        device.sendPacket(np)
+-    }
+-
+-    override fun onDestroy() {
+-        if (device.getPlugin<RemoteKeyboardIMEPlugin>()?.isKeyboardAvailable == true) {
+-            return
+-        }
+-
+-        val np = NetworkPacket(PACKET_TYPE_MOUSEPAD_KEYBOARDSTATE)
+-        np["state"] = false
+-        device.sendPacket(np)
+-    }
+-
+-    override fun onPacketReceived(np: NetworkPacket): Boolean {
+-        // Check if this package is for the Mouse Receiver
+-        if (!(np.has("key") || np.has("specialKey"))) {
+-            return false
+-        }
+-
+-        if (RemoteKeyboardService.instance?.visible == true) {
+-            return false // This packet will be handled by the RemoteKeyboardIMEPlugin instead, silently ignore
+-        }
+-
+-        if (!handleKey(np)) {
+-            Log.i(TAG, "Could not handle event!")
+-            return false
+-        }
+-
+-        if (np.getBoolean("sendAck")) {
+-            sendAck(np)
+-        }
+-
+-        return true
+-    }
+-
+-    private fun sendAck(np: NetworkPacket) {
+-        val reply = NetworkPacket(PACKET_TYPE_MOUSEPAD_ECHO)
+-        reply["key"] = np.getString("key")
+-        if (np.has("specialKey")) {
+-            reply["specialKey"] = np.getInt("specialKey")
+-        }
+-        if (np.has("shift")) {
+-            reply["shift"] = np.getBoolean("shift")
+-        }
+-        if (np.has("ctrl")) {
+-            reply["ctrl"] = np.getBoolean("ctrl")
+-        }
+-        if (np.has("alt")) {
+-            reply["alt"] = np.getBoolean("alt")
+-        }
+-        if (np.has("super")) {
+-            reply["super"] = np.getBoolean("super")
+-        }
+-        reply["isAck"] = true
+-        device.sendPacket(reply)
+-    }
+-
+-    private fun handleKey(np: NetworkPacket): Boolean {
+-        val key = np.getString("key")
+-        val sKey = np.getInt("specialKey")
+-
+-        if (key == "" && sKey == 0) {
+-            return false
+-        }
+-
+-        val focus = KdeConnectAccessibilityService.instance?.findFocus(FOCUS_INPUT)
+-        if (focus == null) {
+-            val specialKey = SpecialKeys.fromInt(sKey)
+-            if (specialKey == SpecialKeys.TAB) {
+-                KdeConnectAccessibilityService.instance?.findNodeByAction(
+-                    KdeConnectAccessibilityService.instance?.rootInActiveWindow,
+-                    AccessibilityNodeInfo.AccessibilityAction.ACTION_FOCUS
+-                )?.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+-                return true
+-            }
+-            return false
+-        }
+-
+-        val shift = np.getBoolean("shift")
+-        val ctrl = np.getBoolean("ctrl")
+-        if (shift || ctrl) {
+-            multiKey(focus, key, sKey, shift, ctrl)
+-        } else if (sKey != 0) {
+-            specialKey(focus, sKey)
+-        } else {
+-            keyInput(focus, key)
+-        }
+-        return true
+-    }
+-
+-    override val supportedPacketTypes: Array<String> =
+-        arrayOf(PACKET_TYPE_MOUSEPAD_REQUEST)
+-
+-    override val outgoingPacketTypes: Array<String> = arrayOf(
+-        PACKET_TYPE_MOUSEPAD_ECHO,
+-        PACKET_TYPE_MOUSEPAD_KEYBOARDSTATE
+-    )
+-
+-    private fun multiKey(
+-        focus: AccessibilityNodeInfo,
+-        key: String,
+-        sKey: Int,
+-        shift: Boolean,
+-        ctrl: Boolean
+-    ) {
+-        val specialKey = SpecialKeys.fromInt(sKey)
+-
+-        if (shift) {
+-            val movement = if (ctrl) Movement.WORD else Movement.CHARACTER
+-            when (specialKey) {
+-                SpecialKeys.TAB -> moveFocus(forward = false, focus)
+-
+-                SpecialKeys.DPAD_LEFT -> moveCursor(
+-                    focus,
+-                    forward = false,
+-                    movement,
+-                    makeSelection = true
+-                )
+-
+-                SpecialKeys.DPAD_RIGHT -> moveCursor(
+-                    focus,
+-                    forward = true,
+-                    movement,
+-                    makeSelection = true
+-                )
+-
+-                SpecialKeys.MOVE_HOME, SpecialKeys.DPAD_UP -> moveCursor(
+-                    focus,
+-                    forward = false,
+-                    Movement.LINE,
+-                    makeSelection = true
+-                )
+-
+-                SpecialKeys.MOVE_END, SpecialKeys.DPAD_DOWN -> moveCursor(
+-                    focus,
+-                    forward = true,
+-                    Movement.LINE,
+-                    makeSelection = true
+-                )
+-
+-                SpecialKeys.ENTER -> keyInput(focus, "\n")
+-
+-                // We already get the letters capitalized or as special characters.
+-                SpecialKeys.NO_KEY -> keyInput(focus, key)
+-
+-                else -> {}
+-            }
+-        } else if (ctrl) {
+-            when (key) {
+-                "c" -> focus.performAction(AccessibilityNodeInfo.ACTION_COPY)
+-                "v" -> focus.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+-                "x" -> focus.performAction(AccessibilityNodeInfo.ACTION_CUT)
+-                "a" -> focus.setSelection(0, focus.text?.length ?: 0)
+-            }
+-            when (specialKey) {
+-                SpecialKeys.DPAD_LEFT -> moveCursor(focus, forward = false, Movement.WORD)
+-                SpecialKeys.DPAD_RIGHT -> moveCursor(focus, forward = true, Movement.WORD)
+-                SpecialKeys.DEL -> delete(focus, forward = false, words = true)
+-                SpecialKeys.FORWARD_DEL -> delete(focus, forward = true, words = true)
+-                SpecialKeys.ENTER -> {
+-                    if (focus.isEditable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-                        focus.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+-                        KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DPAD_CENTER)
+-                    }
+-                }
+-                else -> {}
+-            }
+-        }
+-    }
+-
+-    private fun specialKey(focus: AccessibilityNodeInfo, sKey: Int) {
+-        val specialKey = SpecialKeys.fromInt(sKey)
+-
+-        when (specialKey) {
+-            SpecialKeys.TAB -> moveFocus(forward = true, focus)
+-
+-            SpecialKeys.DEL -> delete(focus, false)
+-
+-            SpecialKeys.FORWARD_DEL -> delete(focus, true)
+-
+-            SpecialKeys.MOVE_END -> moveCursor(focus, forward = true, Movement.LINE)
+-
+-            SpecialKeys.MOVE_HOME -> moveCursor(focus, forward = false, Movement.LINE)
+-
+-            SpecialKeys.DPAD_LEFT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DPAD_LEFT)
+-            } else {
+-                moveCursor(focus, false)
+-            }
+-
+-            SpecialKeys.DPAD_RIGHT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DPAD_RIGHT)
+-            } else {
+-                moveCursor(focus, true)
+-            }
+-
+-            SpecialKeys.DPAD_UP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DPAD_UP)
+-            } else {
+-                moveCursor(focus, forward = false, Movement.LINE)
+-            }
+-
+-            SpecialKeys.DPAD_DOWN -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-                KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DPAD_DOWN)
+-            } else {
+-                moveCursor(focus, forward = true, Movement.LINE)
+-            }
+-
+-            SpecialKeys.ENTER -> {
+-                if (focus.isEditable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-                    KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DPAD_CENTER)
+-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+-                    focus.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+-                }
+-            }
+-
+-            SpecialKeys.ESCAPE -> {
+-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-                    KdeConnectAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+-                } else {
+-                    focus.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)
+-                }
+-            }
+-
+-            else -> {}
+-        }
+-    }
+-
+-    private fun moveFocus(
+-        forward: Boolean,
+-        focus: AccessibilityNodeInfo
+-    ) {
+-        val direction = if (forward) View.FOCUS_FORWARD else View.FOCUS_BACKWARD
+-        val next = focus.focusSearch(direction)
+-            ?: return
+-        next.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+-    }
+-
+-    private fun keyInput(focus: AccessibilityNodeInfo, key: String): Boolean {
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && focus.isEditable) {
+-            val inputConnection = KdeConnectAccessibilityService.instance
+-                ?.inputMethod?.currentInputConnection
+-            if (inputConnection != null) {
+-                // Use the editor's input pipeline instead of replacing the entire field.
+-                inputConnection.commitText(key, 1, null)
+-                return true
+-            }
+-        }
+-
+-        val text = getFieldText(focus) ?: ""
+-        val arguments = Bundle()
+-        val selectionStart = focus.textSelectionStart
+-        val selectionEnd = focus.textSelectionEnd
+-        val selectionFirst = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+-        val selectionLast = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+-
+-        val newTextPartOne = text.substring(0, selectionFirst)
+-        val newTextPartTwo = text.substring(selectionLast)
+-        val newText = newTextPartOne + key + newTextPartTwo
+-
+-        arguments.putCharSequence(
+-            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+-            newText
+-        )
+-
+-        val wasPerformed = focus.performAction(
+-            AccessibilityNodeInfo.ACTION_SET_TEXT,
+-            arguments
+-        )
+-        if (!wasPerformed) {
+-            return false
+-        }
+-
+-        if (text != "") {
+-            moveCursorToPos(selectionFirst + key.length, focus)
+-        }
+-
+-        return true
+-    }
+-
+-    private fun delete(focus: AccessibilityNodeInfo, forward: Boolean, words: Boolean = false) {
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && focus.isEditable) {
+-            val inputConnection = KdeConnectAccessibilityService.instance
+-                ?.inputMethod?.currentInputConnection
+-            if (inputConnection != null) {
+-                // Let the editor handle selections, word boundaries and multi-character glyphs.
+-                val keyCode = if (forward) KeyEvent.KEYCODE_FORWARD_DEL else KeyEvent.KEYCODE_DEL
+-                val metaState = if (words) KeyEvent.META_CTRL_ON else 0
+-                val now = SystemClock.uptimeMillis()
+-                val event = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState)
+-                inputConnection.sendKeyEvent(event)
+-                inputConnection.sendKeyEvent(KeyEvent.changeAction(event, KeyEvent.ACTION_UP))
+-                return
+-            }
+-        }
+-
+-        val text = getFieldText(focus)
+-            ?: return
+-        val selectionStart = focus.textSelectionStart
+-        val selectionEnd = focus.textSelectionEnd
+-        val selectionFirst = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+-        val selectionLast = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+-        val hasSelection = selectionFirst != selectionLast
+-
+-        var dropAmount =
+-            if (hasSelection) {
+-                0
+-            } else if (words && forward) {
+-                text.indexOf(' ', selectionFirst + 1, true) - selectionFirst
+-            } else if (words) {
+-                if (selectionFirst == 0) {
+-                    0
+-                } else {
+-                    selectionFirst - text.substring(0, selectionFirst - 1)
+-                        .indexOfLast { c -> c.isWhitespace() } - 1
+-                }
+-            } else {
+-                1
+-            }
+-
+-        // indexOf returns -1 if no preceding space exists, which correctly
+-        // causes dropAmount to equal selectionStart (delete to beginning of field)
+-        if (dropAmount < 0 && forward) {
+-            dropAmount = text.length - selectionFirst
+-
+-        }
+-
+-        val newTextPartOne = text.substring(0, selectionFirst)
+-        val newTextPartTwo = text.substring(selectionLast, text.length)
+-        val newText =
+-            if (forward) {
+-                newTextPartOne + newTextPartTwo.drop(dropAmount)
+-            } else {
+-                newTextPartOne.dropLast(dropAmount) + newTextPartTwo
+-            }
+-
+-        val arguments = Bundle().apply {
+-            putCharSequence(
+-                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+-                newText
+-            )
+-        }
+-
+-        focus.performAction(
+-            AccessibilityNodeInfo.ACTION_SET_TEXT,
+-            arguments
+-        )
+-
+-        val moveCursorBy =
+-            if (forward) {
+-                0
+-            } else {
+-                -dropAmount
+-            }
+-
+-        if (hasSelection) {
+-            moveCursorToPos(selectionFirst, focus)
+-        } else {
+-            moveCursorToPos(selectionFirst + moveCursorBy, focus)
+-        }
+-    }
+-
+-    private fun moveCursorToPos(
+-        pos: Int,
+-        focus: AccessibilityNodeInfo
+-    ) {
+-        val pos = if (pos < 0) 0 else pos
+-        focus.setSelection(pos, pos)
+-    }
+-
+-    private fun AccessibilityNodeInfo.setSelection(
+-        start: Int,
+-        end: Int,
+-    ) {
+-        this.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+-        })
+-    }
+-
+-    private fun moveCursor(
+-        focus: AccessibilityNodeInfo,
+-        forward: Boolean,
+-        movement: Movement = Movement.CHARACTER,
+-        makeSelection: Boolean = false
+-    ) {
+-        val args = Bundle().apply {
+-            putInt(
+-                AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT,
+-                when (movement) {
+-                    Movement.WORD -> AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD
+-                    Movement.LINE -> AccessibilityNodeInfo.MOVEMENT_GRANULARITY_LINE
+-                    else -> AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER
+-                }
+-            )
+-            putBoolean(
+-                AccessibilityNodeInfo.ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN,
+-                makeSelection
+-            )
+-        }
+-
+-        focus.performAction(
+-            if (forward) {
+-                AccessibilityNodeInfo.AccessibilityAction.ACTION_NEXT_AT_MOVEMENT_GRANULARITY.id
+-            } else {
+-                AccessibilityNodeInfo.AccessibilityAction.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY.id
+-            },
+-            args
+-        )
+-    }
+-
+-    private fun getFieldText(focus: AccessibilityNodeInfo): String? {
+-        if (focus.isShowingHintText) return null
+-        // Fallback: some apps return hint as real text but report selection -1,-1
+-        if (focus.textSelectionStart == -1 && focus.textSelectionEnd == -1) return null
+-        return focus.text?.toString()
+-    }
+-
+-}
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPlugin.kt b/src/main/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPlugin.kt
+index b30ebf0..9d310e6 100644
+--- a/src/main/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPlugin.kt
++++ b/src/main/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPlugin.kt
+@@ -23,7 +23,6 @@ import androidx.fragment.app.DialogFragment
+ import org.kde.kdeconnect.NetworkPacket
+ import org.kde.kdeconnect.plugins.Plugin
+ import org.kde.kdeconnect.plugins.PluginFactory
+-import org.kde.kdeconnect.plugins.remotekeyboard.RemoteKeyboardPlugin
+ import org.kde.kdeconnect.ui.PluginSettingsFragment
+ import org.kde.kdeconnect.ui.StartActivityAlertDialogFragment
+ import org.kde.kdeconnect_tp.R
+@@ -214,10 +213,10 @@ class RemoteKeyboardIMEPlugin : Plugin(), SharedPreferences.OnSharedPreferenceCh
+ 
+     override fun onPacketReceived(np: NetworkPacket): Boolean {
+         if (getMousePadPacketType(np) != MousePadPacketType.Keyboard) {
+-            return false // This packet will be handled by the MouseReceiverPlugin instead, silently ignore
++            return false
+         }
+ 
+-        val service = RemoteKeyboardService.instance ?: return false // This packet will be handled by the RemoteKeyboardPlugin instead, silently ignore
++        val service = RemoteKeyboardService.instance ?: return false
+ 
+         if (!service.visible && preferences.getBoolean(context.getString(R.string.remotekeyboard_editing_only), true)) {
+             Log.i(TAG, "Remote keyboard is currently not visible, dropping key")
+@@ -252,13 +251,6 @@ class RemoteKeyboardIMEPlugin : Plugin(), SharedPreferences.OnSharedPreferenceCh
+     }
+ 
+     fun notifyKeyboardState(state: Boolean) {
+-        if (!state) {
+-            val accessibilityKeyboardPlugin = device.getPlugin(RemoteKeyboardPlugin::class.java)
+-            if (accessibilityKeyboardPlugin != null) {
+-                // Do not report false state if accessibility keyboard is active
+-                return
+-            }
+-        }
+         Log.d(TAG, "Keyboardstate changed to $state")
+         val np = NetworkPacket(PACKET_TYPE_MOUSEPAD_KEYBOARDSTATE)
+         np["state"] = state
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/CompositeReceiveFileJob.kt b/src/main/java/org/kde/kdeconnect/plugins/share/CompositeReceiveFileJob.kt
 index 52421a5..5577a18 100644
 --- a/src/main/java/org/kde/kdeconnect/plugins/share/CompositeReceiveFileJob.kt
@@ -2035,6 +3267,27 @@ index d7095b8..50e5b62 100644
      <string name="manifest_label_share">Send to Device</string>
      <string name="foreground_notification_no_devices">Not connected to any device</string>
      <string name="foreground_notification_devices">Connected to: %s</string>
+diff --git a/src/main/res/xml-v34/mouse_receiver_service.xml b/src/main/res/xml-v34/mouse_receiver_service.xml
+deleted file mode 100644
+index fa27157..0000000
+--- a/src/main/res/xml-v34/mouse_receiver_service.xml
++++ /dev/null
+@@ -1,15 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-
+-<!--
+-SPDX-FileCopyrightText: 2021 Sohny Bohny <sohny.bean@streber24.de>
+-
+-SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+--->
+-
+-<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:accessibilityFeedbackType="feedbackGeneric"
+-    android:accessibilityFlags="flagDefault|flagInputMethodEditor"
+-    android:description="@string/mouse_keyboard_receiver_service_description"
+-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+-    android:canPerformGestures="true"
+-    android:canRetrieveWindowContent="true" />
 diff --git a/src/main/res/xml/clipboardplugin_preferences.xml b/src/main/res/xml/clipboardplugin_preferences.xml
 index e42b207..23a967c 100644
 --- a/src/main/res/xml/clipboardplugin_preferences.xml
@@ -2054,6 +3307,32 @@ index e42b207..23a967c 100644
 +    <SwitchPreferenceCompat android:key="dmon_clipboard_receive"
 +        android:title="@string/dmon_clipboard_receive" android:defaultValue="true" />
  </androidx.preference.PreferenceScreen>
+diff --git a/src/main/res/xml/mouse_receiver_service.xml b/src/main/res/xml/mouse_receiver_service.xml
+deleted file mode 100644
+index fbbd074..0000000
+--- a/src/main/res/xml/mouse_receiver_service.xml
++++ /dev/null
+@@ -1,20 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-
+-<!--
+-SPDX-FileCopyrightText: 2021 Sohny Bohny <sohny.bean@streber24.de>
+-
+-SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+--->
+-
+-<!--
+-flagInputMethodEditor is only enabled from API 34 (see xml-v34). On Android 13, the
+-framework crashes with a NullPointerException in InputMethod.SessionImpl.invalidateInput()
+-because it is missing a null check on mStartedInputConnection.
+--->
+-<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:accessibilityFeedbackType="feedbackGeneric"
+-    android:accessibilityFlags="flagDefault"
+-    android:description="@string/mouse_keyboard_receiver_service_description"
+-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+-    android:canPerformGestures="true"
+-    android:canRetrieveWindowContent="true" />
 diff --git a/src/test/java/org/kde/kdeconnect/plugins/clipboard/ClipboardPluginTest.kt b/src/test/java/org/kde/kdeconnect/plugins/clipboard/ClipboardPluginTest.kt
 index 75a55d4..90ab092 100644
 --- a/src/test/java/org/kde/kdeconnect/plugins/clipboard/ClipboardPluginTest.kt
@@ -2094,6 +3373,74 @@ index 75a55d4..90ab092 100644
  
          val content = "still-sent"
          every { clipboardListener.currentContent } returns content
+diff --git a/src/test/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPluginTest.kt b/src/test/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPluginTest.kt
+index 3cc39ce..26c162c 100644
+--- a/src/test/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPluginTest.kt
++++ b/src/test/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPluginTest.kt
+@@ -21,7 +21,6 @@ import org.junit.Test
+ import org.junit.runner.RunWith
+ import org.kde.kdeconnect.Device
+ import org.kde.kdeconnect.NetworkPacket
+-import org.kde.kdeconnect.plugins.remotekeyboard.RemoteKeyboardPlugin as AccessibilityRemoteKeyboardPlugin
+ 
+ @RunWith(AndroidJUnit4::class)
+ class RemoteKeyboardIMEPluginTest {
+@@ -39,7 +38,6 @@ class RemoteKeyboardIMEPluginTest {
+                 packet = packetSlot.captured
+             }
+             every { onPluginsChanged() } returns Unit
+-            every { getPlugin(AccessibilityRemoteKeyboardPlugin::class.java) } returns null
+             every { getPlugin(RemoteKeyboardIMEPlugin::class.java) } returns null
+         }
+ 
+@@ -106,47 +104,6 @@ class RemoteKeyboardIMEPluginTest {
+         Assert.assertFalse(sentPacket2.getBoolean("state"))
+     }
+ 
+-    @Test
+-    fun testImeDoesNotReportUnavailableWhenAccessibilityKeyboardIsActive() {
+-        every { device.getPlugin<AccessibilityRemoteKeyboardPlugin>() } returns mockk()
+-
+-        remoteKeyboardPlugin.notifyKeyboardState(false)
+-
+-        Assert.assertNull(packet)
+-    }
+-
+-    @Test
+-    fun testAccessibilityKeyboardDoesNotReportUnavailableWhenImeIsActive() {
+-        val imePlugin = mockk<RemoteKeyboardIMEPlugin> {
+-            every { isKeyboardAvailable } returns true
+-        }
+-        every { device.getPlugin<RemoteKeyboardIMEPlugin>() } returns imePlugin
+-
+-        AccessibilityRemoteKeyboardPlugin().also {
+-            it.setContext(context, device)
+-            it.onDestroy()
+-        }
+-
+-        Assert.assertNull(packet)
+-    }
+-
+-    @Test
+-    fun testAccessibilityKeyboardReportsUnavailableWhenImeIsInactive() {
+-        val imePlugin = mockk<RemoteKeyboardIMEPlugin> {
+-            every { isKeyboardAvailable } returns false
+-        }
+-        every { device.getPlugin<RemoteKeyboardIMEPlugin>() } returns imePlugin
+-
+-        AccessibilityRemoteKeyboardPlugin().also {
+-            it.setContext(context, device)
+-            it.onDestroy()
+-        }
+-
+-        val sentPacket = checkNotNull(packet)
+-        Assert.assertEquals("kdeconnect.mousepad.keyboardstate", sentPacket.type)
+-        Assert.assertFalse(sentPacket.getBoolean("state"))
+-    }
+-
+     @Test
+     fun testGetMousePadPacketType() {
+         val keyboardPacket = NetworkPacket("kdeconnect.mousepad.request")
 diff --git a/src/test/java/org/kde/kdeconnect/plugins/share/DmonShareFeedbackTest.kt b/src/test/java/org/kde/kdeconnect/plugins/share/DmonShareFeedbackTest.kt
 new file mode 100644
 index 0000000..1966e06

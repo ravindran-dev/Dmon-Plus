@@ -1,5 +1,9 @@
 # Verification
 
+## Preview 5 Android accessibility removal
+
+An Android 15 emulator upgraded from the 0.1.4 debug APK to 0.1.5 in place. Android reported one Dmon Plus Accessibility service before the update and zero after it. The updated app launched successfully and its separate notification listener remained available. The assembled APK manifest contains no Accessibility service. All 144 Android unit tests passed. Payments and physical-device behavior were outside this check.
+
 ## Preview 4 transfers and mirroring
 
 The desktop 0.1.0-5 packages and Android 0.1.4 debug APK exchanged files with a paired Android 15 emulator. Android showed the desktop permission error when sharing was disabled. With sharing enabled, the file matched byte for byte and Android displayed the desktop's save receipt. A payload that never started timed out and appeared as interrupted. The next transfer succeeded without a daemon restart. A desktop-to-Android file also matched byte for byte.
