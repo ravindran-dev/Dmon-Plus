@@ -2,7 +2,7 @@
 pkgbase=dmon-plus
 pkgname=(dmon-plus dmon-plus-core)
 pkgver=0.1.0
-pkgrel=5
+pkgrel=6
 _kdever=26.08.3
 pkgdesc='Dmon cross-device connectivity for Wayland'
 arch=(x86_64)
