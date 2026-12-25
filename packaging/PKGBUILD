@@ -2,7 +2,7 @@
 pkgbase=dmon-plus
 pkgname=(dmon-plus dmon-plus-core)
 pkgver=0.1.0
-pkgrel=6
+pkgrel=8
 _kdever=26.08.3
 pkgdesc='Dmon cross-device connectivity for Wayland'
 arch=(x86_64)
@@ -56,6 +56,8 @@ package_dmon-plus-core() {
   if [[ -f "$pkgdir/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop" ]]; then
     rm "$pkgdir/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop"
   fi
+  # Dmon Plus replaces these windows. They stay installed for plugin settings.
+  sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$pkgdir"/usr/share/applications/org.kde.kdeconnect.{app,sms}.desktop
   ln -s kdeconnectd "$pkgdir/usr/bin/dmon-plusd"
   install -Dm644 "dmon-plus-${pkgver}/packaging/dmon-plusd.service" "$pkgdir/usr/lib/systemd/user/dmon-plusd.service"
   install -Dm644 "dmon-plus-${pkgver}/packaging/org.kde.kdeconnect.service" "$pkgdir/usr/share/dbus-1/services/org.kde.kdeconnect.service"

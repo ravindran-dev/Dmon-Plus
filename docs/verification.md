@@ -1,5 +1,9 @@
 # Verification
 
+## Android 0.1.6 and desktop 0.1.0-8 interface
+
+The Android 0.1.6 debug APK was installed over the previous version on the CPH2603 and launched without a crash. Devices, Transfers, Settings, the sidebar, the overflow menu, About and Trusted networks were opened with the glass surfaces, and the Android unit tests passed. The connected screen was checked only with sample data. The desktop window was rendered with all 12 Dmon themes in a test harness, where its accent and background matched each theme's tokens. Pairing from the phone and opening Dmon Plus from the pairing notification have not been checked on a device with these versions.
+
 ## Preview 5 Android accessibility removal
 
 An Android 15 emulator upgraded from the 0.1.4 debug APK to 0.1.5 in place. Android reported one Dmon Plus Accessibility service before the update and zero after it. The updated app launched successfully and its separate notification listener remained available. The assembled APK manifest contains no Accessibility service. All 144 Android unit tests passed. Payments and physical-device behavior were outside this check.

@@ -1122,3 +1122,37 @@ index 4c287ef..68389d7 100644
  
      /**
       * Request the specified range of the specified conversation
+--- a/core/openconfig.cpp
++++ b/core/openconfig.cpp
+@@ -9,6 +9,7 @@
+ #include <QCoreApplication>
+ #include <QDebug>
+ #include <QProcess>
++#include <QStandardPaths>
+ 
+ #include <KIO/CommandLauncherJob>
+ 
+@@ -38,8 +39,10 @@
+ #elif defined(Q_OS_MAC)
+     QProcess::startDetached(QCoreApplication::applicationDirPath() + QLatin1String("/kdeconnect-app"), args);
+ #else
+-    auto job = new KIO::CommandLauncherJob(QStringLiteral("kdeconnect-app"), args);
+-    job->setDesktopName(QStringLiteral("org.kde.kdeconnect.app"));
++    // Dmon Plus shows devices and pairing requests. Plugin settings only exist in the KDE Connect app.
++    const bool dmonPlus = pluginId.isEmpty() && !QStandardPaths::findExecutable(QStringLiteral("dmon-plus")).isEmpty();
++    auto job = new KIO::CommandLauncherJob(dmonPlus ? QStringLiteral("dmon-plus") : QStringLiteral("kdeconnect-app"), args);
++    job->setDesktopName(dmonPlus ? QStringLiteral("org.dmon.Plus") : QStringLiteral("org.kde.kdeconnect.app"));
+     job->setStartupId(m_currentToken.toUtf8());
+     job->start();
+ 
+--- a/daemon/desktop_daemon.cpp
++++ b/daemon/desktop_daemon.cpp
+@@ -33,7 +33,7 @@
+     QTimer::singleShot(PairingHandler::pairingTimeoutMsec, notification, &KNotification::close);
+     notification->setIconName(QStringLiteral("dialog-information"));
+     notification->setComponentName(QStringLiteral("kdeconnect"));
+-    notification->setTitle(QStringLiteral("KDE Connect"));
++    notification->setTitle(QStringLiteral("Dmon Plus"));
+     notification->setText(i18n("Pairing request from %1\nKey: %2", device->name().toHtmlEscaped(), device->verificationKey()));
+     QString deviceId = device->id();
+     auto openSettings = [deviceId, notification] {

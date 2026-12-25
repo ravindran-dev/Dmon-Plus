@@ -3,6 +3,10 @@
 #include "desktop/controller.h"
 
 #include <QApplication>
+#include <QCommandLineParser>
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusReply>
 #include <QFileInfo>
 #include <QIcon>
 #include <QMenu>
@@ -28,13 +32,31 @@ int main(int argc, char **argv)
     app.setApplicationName(QStringLiteral("Dmon Plus"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
     app.setDesktopFileName(QStringLiteral("org.dmon.Plus"));
+    QCommandLineParser parser;
+    const QCommandLineOption deviceOption(QStringLiteral("device"), QStringLiteral("Show this device."), QStringLiteral("id"));
+    parser.addOption(deviceOption);
+    parser.addPositionalArgument(QStringLiteral("files"), QStringLiteral("Files to send."), QStringLiteral("[files...]"));
+    parser.addHelpOption();
+    parser.process(app);
+    const QString device = parser.value(deviceOption);
+    const QString service = QStringLiteral("org.dmon.Plus");
+    auto bus = QDBusConnection::sessionBus();
+    if (!device.isEmpty()) {
+        QDBusInterface running(service, QStringLiteral("/App"), service, bus);
+        if (running.isValid() && QDBusReply<void>(running.call(QStringLiteral("showDevice"), device)).isValid()) {
+            return 0;
+        }
+    }
     const QIcon icon(QStringLiteral(":/branding/dmon-plus.svg"));
     app.setWindowIcon(icon);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     Controller controller;
+    bus.registerObject(QStringLiteral("/App"), &controller, QDBusConnection::ExportScriptableSlots);
+    bus.registerService(service);
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("plus"), &controller);
-    engine.rootContext()->setContextProperty(QStringLiteral("initialFiles"), app.arguments().mid(1));
+    engine.rootContext()->setContextProperty(QStringLiteral("initialFiles"), parser.positionalArguments());
+    engine.rootContext()->setContextProperty(QStringLiteral("initialDevice"), device);
     engine.load(QUrl(QStringLiteral("qrc:/desktop/Main.qml")));
     if (engine.rootObjects().isEmpty()) {
         return 1;

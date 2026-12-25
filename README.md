@@ -5,7 +5,7 @@
 Install **Dmon Plus** and **Dmon Plus Core** together on Dmon Linux. Launch Dmon Plus from Dmon Hub or the app launcher, and open the Android companion. On either device, select the other device, request pairing, and compare the verification codes before approving. Enable each capability under the device’s permissions on both sides where required.
 
 ```sh
-sudo pacman -U dmon-plus-core-0.1.0-6-x86_64.pkg.tar.zst dmon-plus-0.1.0-6-x86_64.pkg.tar.zst
+sudo pacman -U dmon-plus-core-0.1.0-8-x86_64.pkg.tar.zst dmon-plus-0.1.0-8-x86_64.pkg.tar.zst
 systemctl --user start dmon-plusd.service
 dmon-plus-cli doctor --json
 ```

@@ -20,15 +20,11 @@ ApplicationWindow {
     Core.Settings {
         id: appearance
         category: "appearance"
-        property bool referencePalette: false
         property bool hideNotificationContent: true
     }
     QtObject {
         id: design
-        readonly property var reference: ({bg0: "#0B0E10", bg1: "#12171C", surface: "#151B21", action: "#181E25",
-            elevated: "#222932", border: "#323C46", fg: "#EEF0F2", fg2: "#B3BEC8", accent: "#C0F84C",
-            on_accent: "#172106", error: "#FFAAA5"})
-        readonly property var colors: appearance.referencePalette ? reference : plus.theme.colors || ({})
+        readonly property var colors: plus.theme.colors || ({})
         readonly property color background: colors.bg0 || systemColors.window
         readonly property color sidebar: colors.bg1 || systemColors.base
         readonly property color surface: colors.surface || systemColors.alternateBase
@@ -88,6 +84,8 @@ ApplicationWindow {
     property string feedback: ""
     property bool failed: false
     property var openFiles: initialFiles
+    property string wantedId: initialDevice
+    property var seenRequests: []
     readonly property var devices: plus.snapshot.devices || []
     readonly property bool managed: plus.snapshot.managed === true
     readonly property bool sharing: enabled("share")
@@ -138,7 +136,18 @@ ApplicationWindow {
     function clock(ms) {
         return Number(ms) > 0 ? Qt.formatDateTime(new Date(Number(ms)), "MMM d · h:mm AP") : ""
     }
+    function showDevice(id) {
+        wantedId = ""
+        if (selectedId !== id) selectDevice(id)
+        showView("Overview")
+    }
     function updateSelection() {
+        // A phone that asks to pair comes to the front once. After that the choice is the user's again.
+        const requests = devices.filter(entry => entry.isPairRequestedByPeer).map(entry => entry.id)
+        const fresh = requests.find(id => !seenRequests.includes(id))
+        seenRequests = requests
+        if (wantedId && devices.some(entry => entry.id === wantedId)) showDevice(wantedId)
+        else if (fresh) showDevice(fresh)
         device = devices.find(entry => entry.id === selectedId) || null
         if (!device && devices.length > 0) {
             selectDevice((devices.find(entry => entry.isPaired) || devices[0]).id)
@@ -348,6 +357,13 @@ ApplicationWindow {
     Timer { id: feedbackTimer; interval: 7000; onTriggered: if (!window.failed) window.feedback = "" }
     Connections {
         target: plus
+        function onDeviceRequested(id) {
+            window.wantedId = id
+            window.updateSelection()
+            window.show()
+            window.raise()
+            window.requestActivate()
+        }
         function onDevicesChanged() {
             const wasReady = window.ready
             const wasLoaded = (window.device?.loaded || []).join(",")
@@ -1120,7 +1136,7 @@ ApplicationWindow {
                             id: appearanceSettings
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14
                             Label { text: "Appearance"; font.bold: true; font.pixelSize: 15 }
-                            DmonSwitch { design: window.designTokens; Layout.fillWidth: true; text: "Use the design reference palette"; checked: appearance.referencePalette; onToggled: appearance.referencePalette = checked }
+                            Label { Layout.fillWidth: true; text: plus.theme.name ? "Colours follow your Dmon theme, " + plus.theme.name + "." : "Colours follow your desktop."; color: design.muted; wrapMode: Text.Wrap }
                             DmonSwitch { design: window.designTokens; Layout.fillWidth: true; text: "Hide notification and message previews"; checked: appearance.hideNotificationContent; onToggled: appearance.hideNotificationContent = checked }
                         }
                     }
