@@ -15,10 +15,10 @@ Set `JAVA_HOME` to JDK 21, the toolchain used for the Android build and test sui
 Sign a release APK using the Android SDK tools and a release keystore kept outside Git and outside the build workspace. Store CI credentials in the release runner’s secret store. Pass the password directly through the signing environment.
 
 ```sh
-zipalign -p -f 4 dist/dmon-plus-0.1.8-release-unsigned.apk dist/dmon-plus-aligned.apk
+zipalign -p -f 4 dist/dmon-plus-0.1.9-release-unsigned.apk dist/dmon-plus-aligned.apk
 apksigner sign --ks "$DMON_PLUS_KEYSTORE" --ks-pass env:DMON_PLUS_KEYSTORE_PASSWORD \
-  --out dist/dmon-plus-0.1.8.apk dist/dmon-plus-aligned.apk
-apksigner verify --verbose --print-certs dist/dmon-plus-0.1.8.apk
+  --out dist/dmon-plus-0.1.9.apk dist/dmon-plus-aligned.apk
+apksigner verify --verbose --print-certs dist/dmon-plus-0.1.9.apk
 ```
 
 Publish the corresponding source with binaries. `android/build.sh source` produces the full patched Android source. Include the KDE Connect desktop source tarball and the Dmon Plus package source tarball for Linux builds. Keep the upstream notices in each archive. [KDE Connect Android](https://invent.kde.org/network/kdeconnect-android) · [KDE Connect desktop](https://invent.kde.org/network/kdeconnect-kde)

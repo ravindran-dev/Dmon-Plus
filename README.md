@@ -1,31 +1,110 @@
+<div align="center">
+
+<img src="branding/dmon-plus.svg" width="112" alt="Dmon Plus logo">
+
 # Dmon Plus
 
-**Beyond your desktop.** Connect an Android phone to Dmon Linux over your local network. Dmon Plus uses a Qt Quick desktop app, a native Kotlin/Compose companion, and KDE Connect’s maintained LAN transport and paired-device protocol.
+**Beyond your desktop.** Connect your Android phone to Dmon Linux over your own network.
 
-Install **Dmon Plus** and **Dmon Plus Core** together on Dmon Linux. Launch Dmon Plus from Dmon Hub or the app launcher, and open the Android companion. On either device, select the other device, request pairing, and compare the verification codes before approving. Enable each capability under the device’s permissions on both sides where required.
+Send files both ways, share the clipboard, see and control your phone, and keep both screens in the same theme.
+
+[Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [Pair your phone](#pair-your-phone) · [Documentation](#documentation)
+
+<img src="docs/images/hero.webp" alt="Dmon Plus on the desktop and on an Android phone">
+
+</div>
+
+## Features
+
+| | |
+| --- | --- |
+| **Files** | Send several files at once, drag and drop on the desktop, or use Android's share sheet. The file picker shows previews, and received files open from either side. |
+| **Command box** | Drop files, paste a link or type a command. Everything has a keyboard shortcut. |
+| **Phone mirroring** | See and control your phone with the mouse and keyboard, over USB or Wi-Fi. Uses scrcpy. |
+| **One theme** | The desktop app follows your Dmon theme, and **Match my PC** gives the phone the same colours. |
+| **Messages and notifications** | Read phone notifications and SMS on the desktop. Contents stay hidden until you choose to show them. |
+| **Media and sound** | Control music on either device, and the PC's volume from the phone. |
+| **Everyday tools** | Clipboard, battery, ping, ring a lost phone, and browse the phone folders you allow. |
+| **Dmon integration** | Panel widget, file manager action, transfer progress in Dmon Pulse, and a command-line client. |
+
+**Private by design.** Devices talk directly over your local network, with no account and no cloud. You compare a code before pairing, and files, clipboard, messages and notifications stay off until you allow them.
+
+## Screenshots
+
+### The same theme on both screens
+
+| Dmon Frost | Dmon Cyberpunk | Dmon Clay |
+| :---: | :---: | :---: |
+| <img src="docs/images/theme-frost.webp" alt="Desktop and phone in the light Frost theme"> | <img src="docs/images/theme-cyberpunk.webp" alt="Desktop and phone in the purple Cyberpunk theme"> | <img src="docs/images/theme-clay.webp" alt="Desktop and phone in the warm Clay theme"> |
+
+### Desktop
+
+| Choose files with previews | Transfers |
+| :---: | :---: |
+| <img src="docs/images/desktop-picker.webp" alt="File picker showing a preview of a picture"> | <img src="docs/images/desktop-transfers.webp" alt="Transfers page with a file being sent"> |
+| **Phone mirroring** | **Media** |
+| <img src="docs/images/desktop-mirror.webp" alt="Mirroring page with a phone on USB and Wi-Fi"> | <img src="docs/images/desktop-media.webp" alt="Media page with playback controls"> |
+
+### Android
+
+| Home | Transfers | Sidebar | Menu |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/phone-home.webp" width="220" alt="Phone home page"> | <img src="docs/images/phone-transfers.webp" width="220" alt="Phone transfer history"> | <img src="docs/images/phone-sidebar.webp" width="220" alt="Phone sidebar"> | <img src="docs/images/phone-menu.webp" width="220" alt="Phone menu"> |
+
+<sub>Screenshots use sample devices and files.</sub>
+
+## Install
+
+There are no published downloads yet, so build the packages first with the [build guide](docs/build.md).
+
+**On Dmon Linux**, install both packages together:
 
 ```sh
-sudo pacman -U dmon-plus-core-0.1.0-10-x86_64.pkg.tar.zst dmon-plus-0.1.0-10-x86_64.pkg.tar.zst
-systemctl --user start dmon-plusd.service
+sudo pacman -U dmon-plus-core-0.1.0-11-x86_64.pkg.tar.zst dmon-plus-0.1.0-11-x86_64.pkg.tar.zst
+systemctl --user restart dmon-plusd.service
 dmon-plus-cli doctor --json
 ```
 
-`dmon-plus-core` is a compatible replacement for the Arch `kdeconnect` package. Pacman requests confirmation before replacing it. The backend retains the upstream profile and trusted-device database, so you can choose to unpair old peers individually. If the previous daemon was active, sign out and back in before starting the service. The packages built for testing require a compatible Arch/Dmon Qt and KDE Frameworks installation.
+`dmon-plus-core` replaces Arch's `kdeconnect` package, and pacman asks before doing so. Devices you already paired are kept. If KDE Connect was running, sign out and back in first.
 
-| Area | Available in 0.1 |
+**On Android**, install the APK you built, for example with `adb install -r dist/dmon-plus-0.1.9-debug.apk`.
+
+## Pair your phone
+
+1. Connect both devices to the same network and open Dmon Plus on each.
+2. Choose the other device and request pairing.
+3. Check that both screens show the same code, then accept.
+4. Turn on what you want to share in **Settings** on the PC and **Plugin settings** on the phone. Some features need both.
+
+### Mirror your phone
+
+Install `scrcpy` and `android-tools`, then open **Mirror** on the desktop.
+
+- **With a cable:** allow USB debugging on the phone and choose it. **Use without cable** then switches to Wi-Fi.
+- **Without a cable:** turn on Wireless debugging on the phone and choose **Pair with a code**.
+
+Android turns Wireless debugging off after a restart or when the phone leaves the network. See the [scrcpy connection guide](https://github.com/Genymobile/scrcpy/blob/master/doc/connection.md) and [Android's debugging guide](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi).
+
+## How it is built
+
+| Part | Made with |
 | --- | --- |
-| Devices | LAN discovery, manual IP, pairing codes and fingerprints, remembered peers, battery, ping, unpairing |
-| Sharing | Multiple files, Android share sheet, desktop drag and drop, opt-in clipboard, transfer history, cancellable desktop uploads, and save receipts for phone-to-desktop transfers between updated Dmon Plus clients |
-| Desktop | Qt Quick command box (files, links and commands, with keyboard shortcuts), activity timeline, Transfers, Messages, Notifications, Media and Settings pages, live Dmon theme reload that a paired phone can follow, panel widget, file-manager action and Dmon Pulse transfer progress |
-| Optional tools and plugins | Phone mirroring with scrcpy, phone notifications with inline actions when supported, SMS, MPRIS playback, desktop volume from the phone, ringing and authorized Android folders through SSHFS |
+| Desktop app | C++ and Qt Quick, in `desktop/` and `core/` |
+| Service | KDE Connect with the patch in `plugins/` |
+| Android app | Kotlin and Jetpack Compose, as a patch on KDE Connect in `android/` |
+| Command line and panel | `cli/` and `widgets/` |
 
-To receive a file, choose your phone in the desktop app, open **Transfers**, and enable file sharing. The receive card shows the destination and opens it directly. On Android, tap **Send files** or choose **Dmon Plus** from the system share sheet. An updated Dmon Plus desktop confirms a transfer after saving it.
+Still planned: screen sharing over Dmon pairing, Camera Bridge and the Gaming Hub controller.
 
-For phone mirroring, install `scrcpy` and `android-tools`, then open **Mirror** on the desktop. Over USB, authorize debugging on the phone and choose it. **Use without cable** then turns on Android's Wireless debugging, after which the phone is found over Wi-Fi by itself. To skip the cable, turn on Wireless debugging on the phone and select **Pair with a code**. The mouse and keyboard control the phone unless you turn that off under **Options**. Android turns Wireless debugging off after a restart or when the phone leaves the network. [scrcpy connection guide](https://github.com/Genymobile/scrcpy/blob/master/doc/connection.md) · [Android debugging authorization](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi)
-
-Native screen sharing over Dmon pairing, Camera Bridge, and the Gaming Hub controller remain planned. See the verification report for tested configurations.
+## Documentation
 
 - [Building and signing](docs/build.md)
 - [Dmon integration](docs/dmon-integration.md)
 - [Security and privacy](docs/security.md)
 - [Verification and current limits](docs/verification.md)
+
+## Credits and licence
+
+Dmon Plus is built on [KDE Connect](https://kdeconnect.kde.org/), and mirroring uses [scrcpy](https://github.com/Genymobile/scrcpy). It is not an official KDE project.
+
+The Dmon Plus app is under the [MIT licence](LICENSE). The service and the Android app keep KDE Connect's GPL-2.0-only or GPL-3.0-only licence.

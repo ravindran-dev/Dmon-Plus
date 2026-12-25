@@ -42,7 +42,8 @@ def png(name, text, pixels):
 
 
 tile = svg(f'<rect x="3" y="3" width="90" height="90" rx="21" fill="{TILE}"/>\n  ' + art(48, 48, 82))
-(here / "dmon-plus.svg").write_text(tile)
+# The desktop icon (tray, launcher, window) has no tile; the phone's launcher picture keeps it.
+(here / "dmon-plus.svg").write_text(svg(art(48, 48, 96)))
 png("dmon-plus.png", tile, 192)
 # Android masks the outer third of an adaptive icon, so the art stays inside the middle.
 png("dmon-plus-foreground.png", svg(art(48, 48, 50)), 432)

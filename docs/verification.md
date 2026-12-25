@@ -48,6 +48,6 @@ Preview 2 was exercised on the Arch/Dmon development host, an Android 15 emulato
 
 Remaining device checks include Android permission denial across supported Android versions, notification filtering with a locked phone, phone playback seeking and volume, reconnection after a network change, and large or interrupted phone transfers. Live theme changes, Dmon Pulse presentation, the file-manager action and the widget need a full Dmon session walkthrough. Screen sharing, webcam streaming, virtual gamepad, SwayFX remote input and cross-device theme synchronization are planned. Production performance and a full security review remain pending.
 
-## Theme colours on the phone (Android 0.1.8, desktop 0.1.0-10)
+## Theme colours on the phone (Android 0.1.9, desktop 0.1.0-10)
 
-The phone's "Match my PC" theme takes its colours from the Dmon theme on the paired PC. A unit test reads all 12 Dmon themes and requires 4.5:1 for text, secondary text, accent and error on every background the app uses. The desktop harness applies the same limit to its own surfaces; the lowest result is 4.88:1 (Clay). Views that Compose does not draw keep the built-in colours on Android 10 and older.
+The phone's "Match my PC" theme takes its colours from the Dmon theme on the paired PC. A unit test reads all 12 Dmon themes and requires 4.5:1 for text, secondary text, accent and error on every background the app uses. The desktop harness applies the same limit to its own surfaces; the lowest result is 4.88:1 (Clay). Views that Compose does not draw keep the built-in colours on Android 10 and older. On a real phone, a wrong stored theme was replaced by the PC's theme on connecting, three times out of three. Changing the PC theme while connected has not been tested on a real phone.

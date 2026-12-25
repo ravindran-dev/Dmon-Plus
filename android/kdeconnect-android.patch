@@ -1,5 +1,5 @@
 diff --git a/build.gradle.kts b/build.gradle.kts
-index befd003..dd65cf8 100644
+index befd003..ee3bceb 100644
 --- a/build.gradle.kts
 +++ b/build.gradle.kts
 @@ -39,11 +39,11 @@ android {
@@ -12,8 +12,8 @@ index befd003..dd65cf8 100644
          targetSdk = 37
 -        versionCode = 13706
 -        versionName = "1.37.6"
-+        versionCode = 9
-+        versionName = "0.1.8"
++        versionCode = 10
++        versionName = "0.1.9"
          proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
      }
      buildFeatures {
@@ -100,7 +100,7 @@ index dd58a5c..eb2801b 100644
              android:permission="android.permission.BIND_CONTROLS">
              <intent-filter>
 diff --git a/src/main/java/org/kde/kdeconnect/Device.kt b/src/main/java/org/kde/kdeconnect/Device.kt
-index c895078..89cdb43 100644
+index c895078..ee26a81 100644
 --- a/src/main/java/org/kde/kdeconnect/Device.kt
 +++ b/src/main/java/org/kde/kdeconnect/Device.kt
 @@ -325,6 +325,9 @@ class Device : PacketReceiver {
@@ -118,10 +118,23 @@ index c895078..89cdb43 100644
  
      fun isPluginEnabled(pluginKey: String): Boolean {
 -        val enabledByDefault = PluginFactory.getPluginInfo(pluginKey).isEnabledByDefault
-+        val enabledByDefault = pluginKey in setOf("BatteryPlugin", "PingPlugin", "ConnectivityReportPlugin")
++        val enabledByDefault = pluginKey in setOf("BatteryPlugin", "PingPlugin", "ConnectivityReportPlugin", "DmonThemePlugin")
          return TrustedDevices.getDeviceSettings(context, deviceId).getBoolean(pluginKey, enabledByDefault)
      }
  
+@@ -697,6 +700,12 @@ class Device : PacketReceiver {
+         val existingPluginKeys = loadedPlugins.keys + pluginsWithoutPermissions.keys + pluginsWithoutOptionalPermissions.keys
+         (existingPluginKeys - supportedPlugins).forEach(::removePlugin)
+ 
++        // A plugin can ask for something as soon as it is created, and the answer can arrive while others are still loading.
++        // Plugins that aren't loaded yet are skipped when a packet is delivered.
++        pluginsByIncomingInterface = supportedPlugins
++            .flatMap { key -> PluginFactory.getPluginInfo(key).supportedPacketTypes.map { it to key } }
++            .groupBy({ it.first }, { it.second })
++
+         supportedPlugins.forEach { pluginKey ->
+             val pluginInfo = PluginFactory.getPluginInfo(pluginKey)
+             val canLoad = if (isPaired) {
 diff --git a/src/main/java/org/kde/kdeconnect/KdeConnect.kt b/src/main/java/org/kde/kdeconnect/KdeConnect.kt
 index 32a4b4a..ed2a27b 100644
 --- a/src/main/java/org/kde/kdeconnect/KdeConnect.kt
@@ -7733,7 +7746,7 @@ index 0000000..21ecbfe
 +    <color name="dmon_pc_on_error">#808080</color>
 +</resources>
 diff --git a/src/main/res/values/strings.xml b/src/main/res/values/strings.xml
-index d7095b8..4903e4a 100644
+index d7095b8..ccfc855 100644
 --- a/src/main/res/values/strings.xml
 +++ b/src/main/res/values/strings.xml
 @@ -14,6 +14,82 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
@@ -7773,7 +7786,7 @@ index d7095b8..4903e4a 100644
 +    <string name="dmon_connected">Connected</string>
 +    <string name="dmon_more_options">More options</string>
 +    <string name="dmon_sound_outputs">PC sound</string>
-+    <string name="dmon_sound_outputs_empty">Your PC\'s speakers and headphones show up here, so you can change their volume.\n\nIf the list stays empty, open Dmon Plus on your PC, go to Settings and turn on Control desktop volume.</string>
++    <string name="dmon_sound_outputs_empty">Your PC\'s speakers and headphones show up here, so you can change their volume.\n\nIf the list stays empty, open Dmon Plus on your PC, go to Settings and turn on Control desktop volume. Also turn on System volume in Plugin settings on this phone.</string>
 +    <string name="dmon_open">Open</string>
 +    <string name="dmon_file_missing">This file is no longer where it was saved. It may have been moved or deleted.</string>
 +    <string name="dmon_file_no_app">No app on this phone can open this file.</string>
