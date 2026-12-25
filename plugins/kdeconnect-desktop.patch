@@ -314,7 +314,7 @@ index 89c92da..1c82e5b 100644
 +        QStringLiteral("kdeconnect_battery"), QStringLiteral("kdeconnect_connectivity_report"), QStringLiteral("kdeconnect_ping"),
 +        QStringLiteral("kdeconnect_share"), QStringLiteral("kdeconnect_clipboard"), QStringLiteral("kdeconnect_findmyphone"),
 +        QStringLiteral("kdeconnect_findthisdevice"), QStringLiteral("kdeconnect_notifications"), QStringLiteral("kdeconnect_mpriscontrol"),
-+        QStringLiteral("kdeconnect_mprisremote"), QStringLiteral("kdeconnect_sftp"), QStringLiteral("kdeconnect_sms")};
++        QStringLiteral("kdeconnect_mprisremote"), QStringLiteral("kdeconnect_sftp"), QStringLiteral("kdeconnect_sms"), QStringLiteral("kdeconnect_systemvolume")};
 +    const auto data = KPluginMetaData::findPlugins(QStringLiteral("kdeconnect"));
 +    for (const auto &metadata : data) {
 +        if (supported.contains(metadata.pluginId())) {
@@ -840,7 +840,7 @@ index 0559be7..977b51a 100644
  
          auto openTextEditor = [this, text, notif] {
              KService::Ptr service = KApplicationTrader::preferredService(QStringLiteral("text/plain"));
-@@ -216,28 +316,126 @@ void SharePlugin::receivePacket(const NetworkPacket &np)
+@@ -216,28 +316,130 @@ void SharePlugin::receivePacket(const NetworkPacket &np)
          notif->sendEvent();
  
      } else if (np.has(QStringLiteral("url"))) {
@@ -976,6 +976,10 @@ index 0559be7..977b51a 100644
 +            : finished->error() ? QStringLiteral("incomplete") : QStringLiteral("destination");
 +        if (!saved && m_active.contains(id)) {
 +            m_active[id].details.insert(QStringLiteral("reason"), receipt);
++        }
++        if (saved && m_active.contains(id)) {
++            // Kept on this computer, so that the file can be opened from the history.
++            m_active[id].details.insert(QStringLiteral("path"), target);
 +        }
 +        sendReceipt(token, receipt);
 +        finishTransfer(id, state, saved ? QFileInfo(target).fileName() : name, saved ? QFileInfo(target).size() : 0);

@@ -2,7 +2,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import QtCore as Core
 
 ApplicationWindow {
@@ -21,6 +20,13 @@ ApplicationWindow {
         id: appearance
         category: "appearance"
         property bool hideNotificationContent: true
+    }
+    Core.Settings {
+        id: mirrorOptions
+        category: "mirror"
+        property bool control: true
+        property bool sound: false
+        property bool screenOff: false
     }
     QtObject {
         id: design
@@ -81,6 +87,10 @@ ApplicationWindow {
     property string threadLabel: ""
     property string draftText: ""
     property bool permissionsRefreshing: false
+    // Rows are rebuilt only when this list changes, not each time a value does.
+    property var permissionKeys: []
+    // What was just chosen, shown until the phone's settings have caught up.
+    property var chosenPermissions: ({})
     property string feedback: ""
     property bool failed: false
     property var openFiles: initialFiles
@@ -98,6 +108,15 @@ ApplicationWindow {
     }
     function supported(plugin) {
         return !!device && device.isPaired && (device.supportedPlugins || []).includes("kdeconnect_" + plugin)
+    }
+    onPermissionsChanged: {
+        const keys = permissions.filter(entry => entry.available).map(entry => entry.key)
+        if (keys.join() !== permissionKeys.join()) permissionKeys = keys
+    }
+    function choosePermission(key, on) {
+        chosenPermissions = Object.assign({}, chosenPermissions, {[key]: on})
+        choiceTimer.restart()
+        action("permissions", [key, on ? "on" : "off"])
     }
     function permitted(key) {
         return permissions.some(entry => entry.key === key && entry.enabled)
@@ -156,6 +175,7 @@ ApplicationWindow {
     function selectDevice(id) {
         if (selectedId !== id) {
             permissions = []
+            chosenPermissions = ({})
             permissionsRefreshing = false
             messages = []
             player = ({})
@@ -251,7 +271,7 @@ ApplicationWindow {
             command("files", "Send files", "send", "Choose files on this PC", "share", {primary: true, keywords: "share upload"}),
             command("clipboard", "Send clipboard", "clipboard", "Text only", "clipboard", {primary: true, keywords: "copy paste", shortcut: "Ctrl+Shift+V"}),
             command("browse", "Browse phone", "folder", "Folders you have shared", "sftp", {primary: true, keywords: "files folders", shortcut: "Ctrl+B"}),
-            command("page", "Mirror phone", "mirror", "View only", "", {primary: true, keywords: "screen", shortcut: "Ctrl+M", payload: "Mirror"}),
+            command("page", "Mirror phone", "mirror", "See and control it", "", {primary: true, keywords: "screen", shortcut: "Ctrl+M", payload: "Mirror"}),
             command("ring", "Ring phone", "ring", "Help me find it", "findmyphone", {primary: true, keywords: "find lost", shortcut: "Ctrl+R"}),
             command("link", "Send link", "link", "Open a web page on the phone", "share", {keywords: "url web"}),
             command("receive", "Receive files", "receive", "See where files are saved", "", {keywords: "download"}),
@@ -331,8 +351,8 @@ ApplicationWindow {
             past.push({time: Date.parse(item.at) || 0, known: !!item.at, failed: item.state === "error",
                 glyph: failure ? "close" : sent ? "send" : "receive", title: item.name || "File",
                 detail: word + (!failure && size ? ", " + size : ""),
-                button: !sharing ? "" : sent ? (failure ? "Choose again" : "") : failure ? "" : "Open folder",
-                key: sent ? "choose" : "folder"})
+                button: sent ? (failure && sharing ? "Choose again" : "") : failure || !item.id ? "" : "Open",
+                key: sent ? "choose" : "open", payload: item.id})
         }
         past.sort((left, right) => right.time - left.time)
         const today = new Date().toDateString()
@@ -351,9 +371,10 @@ ApplicationWindow {
         case "cancel": action("cancel-transfer", [entry.payload]); break
         case "notifications": showView("Notifications"); break
         case "choose": files.open(); break
-        case "folder": action("open-destination"); break
+        case "open": action("received-file", [entry.payload]); break
         }
     }
+    Timer { id: choiceTimer; interval: 1500; onTriggered: { window.chosenPermissions = ({}); window.loadView() } }
     Timer { id: feedbackTimer; interval: 7000; onTriggered: if (!window.failed) window.feedback = "" }
     Connections {
         target: plus
@@ -397,6 +418,7 @@ ApplicationWindow {
             if (id.length && id !== window.selectedId) return
             if (verb === "permissions") window.permissionsRefreshing = false
             if (error.length > 0) {
+                if (verb === "permissions") window.chosenPermissions = ({})
                 window.failed = true
                 window.feedback = error
                 return
@@ -422,6 +444,8 @@ ApplicationWindow {
                 window.notify("SMS submitted to your phone.")
             } else if (verb === "cancel-transfer") {
                 window.action("active-transfers")
+            } else if (verb === "received-file" && payload === true) {
+                window.notify("This file can run as a program, so its folder was opened instead.")
             } else if (verb === "fingerprint") {
                 details.body = payload
                 details.open()
@@ -829,6 +853,7 @@ ApplicationWindow {
                             delegate: TransferRow {
                                 required property var modelData
                                 design: window.designTokens; transfer: modelData; detailed: true
+                                onOpened: window.action("received-file", [modelData.id])
                             }
                         }
                     }
@@ -1096,9 +1121,9 @@ ApplicationWindow {
                     FeatureGate {
                         design: window.designTokens
                         glyph: "mirror"
-                        heading: "View your Android screen"
-                        description: "Use an Android device authorized over USB or paired in Android Wireless debugging. Start mirroring here when you are ready to share your screen."
-                        buttonText: plus.mirror?.running || plus.mirror?.refreshing ? "" : "Pair wirelessly"
+                        heading: "Use your phone from this PC"
+                        description: "Works over a USB cable or Wi-Fi. For Wi-Fi without a cable, turn on Wireless debugging in the phone's Developer options and pair it once with a code."
+                        buttonText: plus.mirror?.running || plus.mirror?.refreshing || plus.mirror?.waiting ? "" : "Pair with a code"
                         onActivated: wirelessPair.open()
                     }
                     Label {
@@ -1111,16 +1136,60 @@ ApplicationWindow {
                     }
                     Repeater {
                         model: window.view === "Mirror" ? plus.mirror?.devices || [] : []
-                        delegate: DmonButton {
+                        delegate: RowLayout {
+                            id: target
                             required property var modelData
-                            design: window.designTokens
                             Layout.fillWidth: true
-                            variant: "tile"
-                            glyph: "phone"
-                            text: "Mirror " + modelData.name
-                            detail: modelData.transport
-                            enabled: plus.mirror?.running !== true && plus.mirror?.refreshing !== true
-                            onClicked: plus.mirror.start(modelData.serial)
+                            spacing: 10
+                            DmonButton {
+                                design: window.designTokens
+                                Layout.fillWidth: true
+                                variant: "tile"
+                                glyph: target.modelData.cable ? "phone" : "network"
+                                text: "Mirror " + target.modelData.name
+                                detail: target.modelData.transport
+                                enabled: plus.mirror?.running !== true && plus.mirror?.refreshing !== true
+                                onClicked: plus.mirror.start(target.modelData.serial, {control: mirrorOptions.control, sound: mirrorOptions.sound, screenOff: mirrorOptions.screenOff})
+                            }
+                            DmonButton {
+                                visible: target.modelData.canGoWireless === true
+                                design: window.designTokens; variant: "outline"; glyph: "network"
+                                text: plus.mirror?.waiting ? "Waiting for phone…" : "Use without cable"
+                                enabled: plus.mirror?.running !== true && plus.mirror?.waiting !== true
+                                onClicked: plus.mirror.goWireless(target.modelData.serial)
+                            }
+                        }
+                    }
+                    Rectangle {
+                        visible: plus.mirror?.controlling === true
+                        Layout.fillWidth: true; implicitHeight: phoneKeys.implicitHeight + 28; radius: design.radius; color: design.surface
+                        border.width: 1; border.color: design.hairline
+                        Flow {
+                            id: phoneKeys
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14
+                            spacing: 8
+                            Repeater {
+                                model: [{key: "back", glyph: "back", label: "Back"}, {key: "home", glyph: "circle", label: "Home"}, {key: "recents", glyph: "square", label: "Recent apps"},
+                                    {key: "quieter", glyph: "quieter", label: "Volume down"}, {key: "louder", glyph: "louder", label: "Volume up"}, {key: "power", glyph: "power", label: "Power"}]
+                                delegate: DmonButton {
+                                    required property var modelData
+                                    design: window.designTokens; variant: "outline"
+                                    glyph: modelData.glyph; text: modelData.label
+                                    onClicked: plus.mirror.press(modelData.key)
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true; implicitHeight: mirrorSettings.implicitHeight + 28; radius: design.radius; color: design.surface
+                        border.width: 1; border.color: design.hairline
+                        ColumnLayout {
+                            id: mirrorSettings
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14
+                            Label { text: plus.mirror?.running ? "Options for the next time you mirror" : "Options"; font.bold: true; font.pixelSize: 15 }
+                            DmonSwitch { design: window.designTokens; Layout.fillWidth: true; text: "Control the phone with this mouse and keyboard"; checked: mirrorOptions.control; onToggled: mirrorOptions.control = checked }
+                            DmonSwitch { design: window.designTokens; Layout.fillWidth: true; enabled: mirrorOptions.control; opacity: enabled ? 1 : 0.5; text: "Turn the phone's own screen off while mirroring"; checked: mirrorOptions.screenOff; onToggled: mirrorOptions.screenOff = checked }
+                            DmonSwitch { design: window.designTokens; Layout.fillWidth: true; text: "Play the phone's sound on this PC"; checked: mirrorOptions.sound; onToggled: mirrorOptions.sound = checked }
                         }
                     }
                 }
@@ -1154,16 +1223,17 @@ ApplicationWindow {
                             id: permissionSettings
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14
                             Label { Layout.fillWidth: true; text: window.device?.name || "Device permissions"; textFormat: Text.PlainText; elide: Text.ElideRight; font.bold: true; font.pixelSize: 15 }
-                            Label { visible: window.permissionsRefreshing; text: "Reading device permissions…"; color: design.muted }
+                            Label { visible: window.permissionsRefreshing && window.permissions.length === 0; text: "Reading device permissions…"; color: design.muted }
                             Repeater {
-                                model: window.view === "Settings" ? window.permissions.filter(entry => entry.available) : []
+                                model: window.view === "Settings" ? window.permissionKeys : []
                                 delegate: DmonSwitch {
                                     design: window.designTokens
-                                    required property var modelData
+                                    required property string modelData
+                                    readonly property var entry: window.permissions.find(item => item.key === modelData)
                                     Layout.fillWidth: true
-                                    text: modelData.label
-                                    checked: modelData.enabled
-                                    onToggled: window.action("permissions", [modelData.key, checked ? "on" : "off"])
+                                    text: entry?.label || ""
+                                    checked: window.chosenPermissions[modelData] ?? entry?.enabled ?? false
+                                    onToggled: window.choosePermission(modelData, checked)
                                 }
                             }
                         }
@@ -1234,8 +1304,8 @@ ApplicationWindow {
         Item { Shortcut { sequence: "Ctrl+K"; onActivated: window.showView("Overview") } }
     }
 
-    FileDialog { id: files; title: "Send files"; fileMode: FileDialog.OpenFiles; onAccepted: plus.sendFiles(window.selectedId, selectedFiles) }
-    FolderDialog { id: folder; title: "Choose download folder"; onAccepted: plus.setDestination(window.selectedId, selectedFolder) }
+    FilePicker { id: files; design: window.designTokens; heading: window.device ? "Send files to " + window.device.name : "Send files"; onChosen: urls => plus.sendFiles(window.selectedId, urls) }
+    FilePicker { id: folder; design: window.designTokens; folders: true; heading: "Choose download folder"; acceptText: "Use this folder"; start: window.receiveDirectory; onChosen: urls => plus.setDestination(window.selectedId, urls[0]) }
     Dialog {
         id: wirelessPair
         title: "Pair Android for mirroring"

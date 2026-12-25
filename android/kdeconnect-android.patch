@@ -1,5 +1,5 @@
 diff --git a/build.gradle.kts b/build.gradle.kts
-index befd003..14409e5 100644
+index befd003..b1c35b7 100644
 --- a/build.gradle.kts
 +++ b/build.gradle.kts
 @@ -39,11 +39,11 @@ android {
@@ -12,8 +12,8 @@ index befd003..14409e5 100644
          targetSdk = 37
 -        versionCode = 13706
 -        versionName = "1.37.6"
-+        versionCode = 7
-+        versionName = "0.1.6"
++        versionCode = 8
++        versionName = "0.1.7"
          proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
      }
      buildFeatures {
@@ -381,6 +381,19 @@ index 3a70423..974fd21 100644
          }
      }
  
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/mpris/MprisActivity.kt b/src/main/java/org/kde/kdeconnect/plugins/mpris/MprisActivity.kt
+index f234b42..ed1f63d 100644
+--- a/src/main/java/org/kde/kdeconnect/plugins/mpris/MprisActivity.kt
++++ b/src/main/java/org/kde/kdeconnect/plugins/mpris/MprisActivity.kt
+@@ -102,7 +102,7 @@ class MprisActivity : BaseActivity<ActivityMprisBinding>() {
+ 
+         @StringRes
+         fun getTitle(position: Int): Int = if (position == 1) {
+-            R.string.devices
++            R.string.dmon_sound_outputs
+         } else {
+             R.string.mpris_play
+         }
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPlugin.kt b/src/main/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPlugin.kt
 index b30ebf0..9d310e6 100644
 --- a/src/main/java/org/kde/kdeconnect/plugins/remotekeyboardime/RemoteKeyboardIMEPlugin.kt
@@ -443,14 +456,14 @@ index 981b665..86aa326 100644
                                  else -> Color.Unspecified
                              }
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/CompositeReceiveFileJob.kt b/src/main/java/org/kde/kdeconnect/plugins/share/CompositeReceiveFileJob.kt
-index 52421a5..7aa9ad9 100644
+index 52421a5..8c85e44 100644
 --- a/src/main/java/org/kde/kdeconnect/plugins/share/CompositeReceiveFileJob.kt
 +++ b/src/main/java/org/kde/kdeconnect/plugins/share/CompositeReceiveFileJob.kt
 @@ -153,6 +153,7 @@ class CompositeReceiveFileJob(device: Device, onFinished: (ShareJob) -> Unit)
                  fileDocument = getDocumentFileFor(filename, packet.getBoolean("open", false))
                  val size = receivePacket(fileDocument, packet)
                  publishFile(fileDocument, size)
-+                DmonTransferHistory.record(device.context, device.deviceId, fileDocument.name ?: filename, true, size)
++                DmonTransferHistory.record(device.context, device.deviceId, fileDocument.name ?: filename, true, size, uri = fileDocument.uri.toString())
                  numFilesReceived++
  
                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -472,6 +485,15 @@ index 52421a5..7aa9ad9 100644
          }
          receiveNotification.show()
      }
+@@ -372,7 +377,7 @@ class CompositeReceiveFileJob(device: Device, onFinished: (ShareJob) -> Unit)
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+             // Nougat and later require "content://" uris instead of "file://" uris
+             val file = File(fileDocument.uri.path ?: "")
+-            val contentUri = FileProvider.getUriForFile(device.context, "org.kde.kdeconnect_tp.fileprovider", file)
++            val contentUri = FileProvider.getUriForFile(device.context, "${device.context.packageName}.fileprovider", file)
+             intent.setDataAndType(contentUri, mimeType)
+             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+         } else {
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/CompositeUploadFileJob.kt b/src/main/java/org/kde/kdeconnect/plugins/share/CompositeUploadFileJob.kt
 index b63cdea..d398c9d 100644
 --- a/src/main/java/org/kde/kdeconnect/plugins/share/CompositeUploadFileJob.kt
@@ -665,32 +687,41 @@ index 0000000..283f3f5
 +}
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt b/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt
 new file mode 100644
-index 0000000..107a0c5
+index 0000000..39e0f33
 --- /dev/null
 +++ b/src/main/java/org/kde/kdeconnect/plugins/share/DmonTransferHistory.kt
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,95 @@
 +/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
 +package org.kde.kdeconnect.plugins.share
 +
++import android.content.ActivityNotFoundException
 +import android.content.Context
++import android.content.Intent
++import android.util.Log
++import android.widget.Toast
 +import androidx.annotation.StringRes
++import androidx.core.content.FileProvider
++import androidx.core.net.toUri
++import androidx.documentfile.provider.DocumentFile
 +import org.json.JSONArray
 +import org.json.JSONObject
++import org.kde.kdeconnect.helpers.FilesHelper
 +import org.kde.kdeconnect_tp.R
++import java.io.File
 +
 +internal object DmonTransferHistory {
 +    private const val LIMIT = 60
 +
-+    data class Entry(val name: String, val incoming: Boolean, val bytes: Long, val status: String, val at: Long = 0) {
++    data class Entry(val name: String, val incoming: Boolean, val bytes: Long, val status: String, val at: Long = 0, val uri: String = "") {
 +        val failed: Boolean get() = status !in setOf("sent", "received", "saved")
 +    }
 +
 +    @Synchronized
 +    fun record(context: Context, deviceId: String, name: String, incoming: Boolean, bytes: Long,
-+               status: String = if (incoming) "received" else "sent") {
++               status: String = if (incoming) "received" else "sent", uri: String = "") {
 +        val previous = read(context, deviceId)
 +        val entries = JSONArray().put(JSONObject().put("name", name).put("incoming", incoming).put("bytes", bytes).put("status", status)
-+            .put("at", System.currentTimeMillis()))
++            .put("at", System.currentTimeMillis()).put("uri", uri))
 +        for (i in 0 until minOf(previous.length(), LIMIT - 1)) entries.put(previous.getJSONObject(i))
 +        preferences(context).edit().putString(deviceId, entries.toString()).apply()
 +    }
@@ -702,8 +733,26 @@ index 0000000..107a0c5
 +            val entry = entries.getJSONObject(i)
 +            val incoming = entry.getBoolean("incoming")
 +            Entry(entry.getString("name"), incoming, entry.optLong("bytes", -1),
-+                entry.optString("status", if (incoming) "received" else "sent"), entry.optLong("at", 0))
++                entry.optString("status", if (incoming) "received" else "sent"), entry.optLong("at", 0), entry.optString("uri"))
 +        }
++    }
++
++    /** Opens a received file in the app that the user has for it. */
++    fun open(context: Context, entry: Entry) {
++        // Entries from before the address was kept are looked up by name in Downloads.
++        val file = if (entry.uri.isEmpty()) DocumentFile.fromFile(File(ShareSettingsFragment.getDefaultDestinationDirectory(), File(entry.name).name))
++            else entry.uri.toUri().let { if (it.scheme == "file") DocumentFile.fromFile(File(it.path!!)) else DocumentFile.fromSingleUri(context, it) }
++        val problem = runCatching {
++            if (file?.exists() != true) return@runCatching R.string.dmon_file_missing
++            val uri = if (file.uri.scheme == "file") FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(file.uri.path!!)) else file.uri
++            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, FilesHelper.getMimeTypeFromFile(entry.name))
++                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
++            null
++        }.getOrElse {
++            Log.w("DmonTransferHistory", "Could not open a received file", it)
++            if (it is ActivityNotFoundException) R.string.dmon_file_no_app else R.string.dmon_file_missing
++        } ?: return
++        Toast.makeText(context, problem, Toast.LENGTH_LONG).show()
 +    }
 +
 +    @Synchronized
@@ -895,6 +944,26 @@ index 4599453..d3b573d 100644
  
      override val optionalPermissions =
          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/systemvolume/SystemVolumeFragment.kt b/src/main/java/org/kde/kdeconnect/plugins/systemvolume/SystemVolumeFragment.kt
+index 52ca4a8..2d20f5b 100644
+--- a/src/main/java/org/kde/kdeconnect/plugins/systemvolume/SystemVolumeFragment.kt
++++ b/src/main/java/org/kde/kdeconnect/plugins/systemvolume/SystemVolumeFragment.kt
+@@ -10,6 +10,7 @@ import android.os.Bundle
+ import android.view.LayoutInflater
+ import android.view.View
+ import android.view.ViewGroup
++import androidx.core.view.isVisible
+ import androidx.recyclerview.widget.LinearLayoutManager
+ import androidx.recyclerview.widget.ListAdapter
+ import org.kde.kdeconnect.KdeConnect
+@@ -92,6 +93,7 @@ class SystemVolumeFragment : BaseFragment<SystemVolumeFragmentBinding>(),
+         }
+         requireActivity().runOnUiThread {
+             recyclerAdapter.submitList(sinks)
++            view?.findViewById<View>(R.id.audio_devices_empty)?.isVisible = sinks.isEmpty()
+         }
+     }
+ 
 diff --git a/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt b/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt
 index b9bde72..dc75ff8 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/DeviceFragment.kt
@@ -4858,10 +4927,10 @@ index 0000000..c255b2c
 +}
 diff --git a/src/main/java/org/kde/kdeconnect/ui/compose/DmonCommand.kt b/src/main/java/org/kde/kdeconnect/ui/compose/DmonCommand.kt
 new file mode 100644
-index 0000000..7dd101d
+index 0000000..a19e9d1
 --- /dev/null
 +++ b/src/main/java/org/kde/kdeconnect/ui/compose/DmonCommand.kt
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,177 @@
 +/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
 +package org.kde.kdeconnect.ui.compose
 +
@@ -4978,16 +5047,18 @@ index 0000000..7dd101d
 +}
 +
 +@Composable
-+private fun TimelineRow(time: String, @DrawableRes icon: Int, tint: Color, timeTint: Color, divider: Boolean, content: @Composable ColumnScope.() -> Unit) {
++private fun TimelineRow(time: String, @DrawableRes icon: Int, tint: Color, timeTint: Color, divider: Boolean, onOpen: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
 +    Column {
 +        Row(
-+            Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(vertical = 9.dp),
++            Modifier.fillMaxWidth().heightIn(min = 62.dp)
++                .then(if (onOpen == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen)).padding(vertical = 9.dp),
 +            verticalAlignment = Alignment.CenterVertically,
 +            horizontalArrangement = Arrangement.spacedBy(12.dp),
 +        ) {
 +            Text(time, Modifier.widthIn(min = 44.dp), color = timeTint, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
 +            Icon(painterResource(icon), null, Modifier.size(20.dp), tint = tint)
 +            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
++            if (onOpen != null) Text(stringResource(R.string.dmon_open), Modifier.padding(end = 2.dp), color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 +        }
 +        if (divider) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 +    }
@@ -5024,7 +5095,8 @@ index 0000000..7dd101d
 +        entry.incoming -> R.drawable.dmon_ic_receive_file
 +        else -> R.drawable.dmon_ic_send_file
 +    }
-+    TimelineRow(timeLabel(context, entry.at), icon, if (entry.failed) colors.error else colors.onSurfaceVariant, colors.onSurfaceVariant, divider) {
++    TimelineRow(timeLabel(context, entry.at), icon, if (entry.failed) colors.error else colors.onSurfaceVariant, colors.onSurfaceVariant, divider,
++        onOpen = if (entry.incoming && !entry.failed) ({ DmonTransferHistory.open(context, entry) }) else null) {
 +        Text(entry.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
 +        Text(detail, fontSize = 12.sp, lineHeight = 16.sp, color = if (entry.failed) colors.error else colors.onSurfaceVariant)
 +    }
@@ -7229,6 +7301,44 @@ index d657212..0ae6349 100644
          android:visibility="gone" />
  
  </LinearLayout>
+diff --git a/src/main/res/layout/system_volume_fragment.xml b/src/main/res/layout/system_volume_fragment.xml
+index 8d61d3e..5045726 100644
+--- a/src/main/res/layout/system_volume_fragment.xml
++++ b/src/main/res/layout/system_volume_fragment.xml
+@@ -6,11 +6,26 @@ SPDX-FileCopyrightText: 2021 Art Pinch <leonardo906@mail.ru>
+ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+ -->
+ 
+-<androidx.recyclerview.widget.RecyclerView xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:id="@+id/audio_devices_recycler"
++<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+     android:layout_width="match_parent"
+-    android:layout_height="match_parent"
+-    android:clipToPadding="false"
+-    android:orientation="vertical"
+-    android:paddingHorizontal="@dimen/activity_horizontal_margin"
+-    android:paddingVertical="@dimen/activity_vertical_margin" />
++    android:layout_height="match_parent">
++
++    <TextView
++        android:id="@+id/audio_devices_empty"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:padding="24dp"
++        android:text="@string/dmon_sound_outputs_empty"
++        android:textAppearance="?attr/textAppearanceBodyLarge"
++        android:textColor="?attr/colorOnSurface" />
++
++    <androidx.recyclerview.widget.RecyclerView
++        android:id="@+id/audio_devices_recycler"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:clipToPadding="false"
++        android:orientation="vertical"
++        android:paddingHorizontal="@dimen/activity_horizontal_margin"
++        android:paddingVertical="@dimen/activity_vertical_margin" />
++
++</FrameLayout>
 diff --git a/src/main/res/layout/toolbar.xml b/src/main/res/layout/toolbar.xml
 index 411123c..e6a70bd 100644
 --- a/src/main/res/layout/toolbar.xml
@@ -7322,10 +7432,10 @@ index 0000000..822d9d8
 +    <item name="dmon_more" type="id"/>
 +</resources>
 diff --git a/src/main/res/values/strings.xml b/src/main/res/values/strings.xml
-index d7095b8..2de3b8a 100644
+index d7095b8..c9da85a 100644
 --- a/src/main/res/values/strings.xml
 +++ b/src/main/res/values/strings.xml
-@@ -14,6 +14,72 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+@@ -14,6 +14,77 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
          We really appreciate your translations, but make sure to submit them by working with the proper team!
    -->
      <string name="kde_connect">KDE Connect</string>
@@ -7361,6 +7471,11 @@ index d7095b8..2de3b8a 100644
 +    <string name="dmon_enable_file_sharing_detail">Allow sending and receiving files with this computer</string>
 +    <string name="dmon_connected">Connected</string>
 +    <string name="dmon_more_options">More options</string>
++    <string name="dmon_sound_outputs">PC sound</string>
++    <string name="dmon_sound_outputs_empty">Your PC\'s speakers and headphones show up here, so you can change their volume.\n\nIf the list stays empty, open Dmon Plus on your PC, go to Settings and turn on Control desktop volume.</string>
++    <string name="dmon_open">Open</string>
++    <string name="dmon_file_missing">This file is no longer where it was saved. It may have been moved or deleted.</string>
++    <string name="dmon_file_no_app">No app on this phone can open this file.</string>
 +    <string name="dmon_offline">Offline</string>
 +    <string name="dmon_open_sidebar">Open sidebar</string>
 +    <string name="dmon_is_connected">%1$s is connected.</string>

@@ -26,6 +26,7 @@ struct Capability {
 constexpr Capability Features[] = {
     {"files", "File sharing", "share"}, {"clipboard", "Clipboard", "clipboard"},
     {"notifications", "Phone notifications", "notifications"}, {"media-control", "Control desktop media", "mpriscontrol"},
+    {"desktop-volume", "Control desktop volume", "systemvolume"},
     {"phone-media", "Control phone media", "mprisremote"}, {"browse", "Browse phone files", "sftp"},
     {"messages", "Messages", "sms"}, {"ring", "Find phone", "findmyphone"}, {"find-desktop", "Find desktop", "findthisdevice"}
 };
@@ -186,6 +187,25 @@ Reply Backend::perform(const QString &action, const QString &id, const QStringLi
         QJsonParseError error;
         const auto doc = QJsonDocument::fromJson(file.read(1024 * 1024), &error);
         return doc.isArray() ? Reply{doc.array().toVariantList(), {}} : fail(error.errorString());
+    }
+    if (action == QStringLiteral("received-file")) {
+        const auto records = perform(QStringLiteral("transfers"), {}, {}).data.toList();
+        for (const auto &record : records) {
+            const auto entry = record.toMap();
+            if (entry.value(QStringLiteral("id")).toString() != args.value(0) || args.value(0).isEmpty()
+                || entry.value(QStringLiteral("direction")) != QStringLiteral("received")) {
+                continue;
+            }
+            auto file = entry.value(QStringLiteral("path")).toString();
+            if (file.isEmpty()) {
+                // Records from before the path was kept. The file is where the device saves now, or was in Downloads.
+                const auto folder = perform(QStringLiteral("destination"), id, {}).data.toString();
+                const auto downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+                file = (folder.isEmpty() ? downloads : folder) + QLatin1Char('/') + QFileInfo(entry.value(QStringLiteral("name")).toString()).fileName();
+            }
+            return QFileInfo(file).isFile() ? Reply{file, {}} : fail(QStringLiteral("This file is no longer where it was saved. It may have been moved or deleted."));
+        }
+        return fail(QStringLiteral("This transfer is no longer in the history."));
     }
     if (action == QStringLiteral("discover")) {
         return call(Root, Daemon, QStringLiteral("forceOnNetworkChange"));

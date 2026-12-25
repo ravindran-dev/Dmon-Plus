@@ -13,6 +13,7 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QMimeData>
+#include <QMimeDatabase>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -146,6 +147,17 @@ void Controller::action(const QString &verb, const QString &device, const QStrin
                 pending->deleteLater();
                 return;
             }
+        }
+        if (reply && verb == QStringLiteral("received-file")) {
+            const QFileInfo file(reply.data.toString());
+            const auto type = QMimeDatabase().mimeTypeForFile(file);
+            // A file from another device must not run just because it was opened.
+            const bool runs = file.isExecutable() || type.inherits(QStringLiteral("application/x-executable"))
+                || type.inherits(QStringLiteral("application/x-desktop")) || type.inherits(QStringLiteral("application/x-shellscript"));
+            const bool opened = QDesktopServices::openUrl(QUrl::fromLocalFile(runs ? file.path() : file.filePath()));
+            emit activity(verb, device, runs, opened ? QString() : QStringLiteral("No app could open this file."));
+            pending->deleteLater();
+            return;
         }
         emit activity(verb, device, reply.data, reply.error);
         pending->deleteLater();

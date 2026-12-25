@@ -1,5 +1,9 @@
 # Verification
 
+## Android 0.1.7 and desktop 0.1.0-9
+
+The CPH2603 was found over Wireless debugging and mirrored over Wi-Fi with control by the desktop app's own mirror code. The window floated on SwayFX in the phone's proportions, and the Home key reached the phone. The USB cable was still attached during this check. On the phone, Open on a received PNG brought up Android's app chooser. In a test window with sample data, switching permissions moved and rebuilt no rows, and the file picker showed image, video, PDF and text previews. Desktop volume from the phone, phone sound and the phone's screen-off option have not been checked on a device.
+
 ## Android 0.1.6 and desktop 0.1.0-8 interface
 
 The Android 0.1.6 debug APK was installed over the previous version on the CPH2603 and launched without a crash. Devices, Transfers, Settings, the sidebar, the overflow menu, About and Trusted networks were opened with the glass surfaces, and the Android unit tests passed. The connected screen was checked only with sample data. The desktop window was rendered with all 12 Dmon themes in a test harness, where its accent and background matched each theme's tokens. Pairing from the phone and opening Dmon Plus from the pairing notification have not been checked on a device with these versions.

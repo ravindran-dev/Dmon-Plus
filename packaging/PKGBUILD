@@ -2,7 +2,7 @@
 pkgbase=dmon-plus
 pkgname=(dmon-plus dmon-plus-core)
 pkgver=0.1.0
-pkgrel=8
+pkgrel=9
 _kdever=26.08.3
 pkgdesc='Dmon cross-device connectivity for Wayland'
 arch=(x86_64)
@@ -37,7 +37,8 @@ package_dmon-plus() {
   pkgdesc='Dmon Plus app, command-line client, panel widget and SDK integration'
   license=(MIT)
   depends=("dmon-plus-core=$pkgver" qt6-base qt6-declarative qt6-svg hicolor-icon-theme jq)
-  optdepends=('scrcpy: view the screen of an authorized Android device' 'android-tools: Android USB and Wireless debugging')
+  optdepends=('scrcpy: view the screen of an authorized Android device' 'android-tools: Android USB and Wireless debugging'
+              'poppler: PDF previews when choosing files' 'ffmpegthumbnailer: video previews when choosing files')
   provides=(dmon-plus-cli dmon-plus-widget dmon-plus-sdk)
   DESTDIR="$pkgdir" cmake --install frontend
 }

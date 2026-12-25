@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "cli/cli.h"
 #include "desktop/controller.h"
+#include "desktop/files.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -53,7 +54,10 @@ int main(int argc, char **argv)
     Controller controller;
     bus.registerObject(QStringLiteral("/App"), &controller, QDBusConnection::ExportScriptableSlots);
     bus.registerService(service);
+    LocalFiles files;
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("preview"), new PreviewProvider);
+    engine.rootContext()->setContextProperty(QStringLiteral("localFiles"), &files);
     engine.rootContext()->setContextProperty(QStringLiteral("plus"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("initialFiles"), parser.positionalArguments());
     engine.rootContext()->setContextProperty(QStringLiteral("initialDevice"), device);

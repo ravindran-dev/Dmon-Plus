@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-version=0.1.6
+version=0.1.7
 revision=bd357fe922c3a8578d7277369a4b682ed5e3280b
 repo=https://github.com/KDE/kdeconnect-android.git
 mode=${1:-debug}

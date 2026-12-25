@@ -10,6 +10,7 @@ RowLayout {
     property bool detailed: false
     readonly property bool running: transfer.state === "running"
     signal cancel()
+    signal opened()
     Layout.fillWidth: true
     spacing: 14
     implicitHeight: Math.max(42, transferContent.implicitHeight + 6)
@@ -58,6 +59,12 @@ RowLayout {
             : row.transfer.state === "cancelled" ? "Cancelled" : "Failed"
         color: row.transfer.state === "error" ? row.design.dangerInk : row.design.muted
         font.pixelSize: 11
+    }
+    DmonButton {
+        visible: row.transfer.state === "done" && row.transfer.direction === "received" && !!row.transfer.id
+        design: row.design; variant: "outline"; text: "Open"; implicitHeight: 31
+        Accessible.name: "Open " + (row.transfer.name || "file")
+        onClicked: row.opened()
     }
     DmonIcon {
         visible: row.transfer.state === "done"
