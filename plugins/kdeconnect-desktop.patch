@@ -166,7 +166,7 @@ index e502be9..166da80 100644
          }
          for (KdeConnectPlugin *plugin : plugins) {
              plugin->receivePacket(np);
-@@ -468,16 +494,19 @@ void Device::setPluginEnabled(const QString &pluginName, bool enabled)
+@@ -468,16 +494,20 @@ void Device::setPluginEnabled(const QString &pluginName, bool enabled)
  
      const QString enabledKey = pluginName + QStringLiteral("Enabled");
      pluginStates.writeEntry(enabledKey, enabled);
@@ -176,7 +176,8 @@ index e502be9..166da80 100644
  
  bool Device::isPluginEnabled(const QString &pluginName) const
  {
-+    static const QSet<QString> defaults{QStringLiteral("kdeconnect_battery"), QStringLiteral("kdeconnect_connectivity_report"), QStringLiteral("kdeconnect_ping")};
++    static const QSet<QString> defaults{QStringLiteral("kdeconnect_battery"), QStringLiteral("kdeconnect_connectivity_report"), QStringLiteral("kdeconnect_ping"),
++        QStringLiteral("kdeconnect_dmontheme")};
 +    if (!PluginLoader::instance()->doesPluginExist(pluginName)) {
 +        return false;
 +    }
@@ -314,7 +315,7 @@ index 89c92da..1c82e5b 100644
 +        QStringLiteral("kdeconnect_battery"), QStringLiteral("kdeconnect_connectivity_report"), QStringLiteral("kdeconnect_ping"),
 +        QStringLiteral("kdeconnect_share"), QStringLiteral("kdeconnect_clipboard"), QStringLiteral("kdeconnect_findmyphone"),
 +        QStringLiteral("kdeconnect_findthisdevice"), QStringLiteral("kdeconnect_notifications"), QStringLiteral("kdeconnect_mpriscontrol"),
-+        QStringLiteral("kdeconnect_mprisremote"), QStringLiteral("kdeconnect_sftp"), QStringLiteral("kdeconnect_sms"), QStringLiteral("kdeconnect_systemvolume")};
++        QStringLiteral("kdeconnect_mprisremote"), QStringLiteral("kdeconnect_sftp"), QStringLiteral("kdeconnect_sms"), QStringLiteral("kdeconnect_systemvolume"), QStringLiteral("kdeconnect_dmontheme")};
 +    const auto data = KPluginMetaData::findPlugins(QStringLiteral("kdeconnect"));
 +    for (const auto &metadata : data) {
 +        if (supported.contains(metadata.pluginId())) {
@@ -1160,3 +1161,177 @@ index 4c287ef..68389d7 100644
      notification->setText(i18n("Pairing request from %1\nKey: %2", device->name().toHtmlEscaped(), device->verificationKey()));
      QString deviceId = device->id();
      auto openSettings = [deviceId, notification] {
+diff --git a/plugins/CMakeLists.txt b/plugins/CMakeLists.txt
+index 6e11350..4881769 100644
+--- a/plugins/CMakeLists.txt
++++ b/plugins/CMakeLists.txt
+@@ -1,6 +1,7 @@
+ add_definitions(-DTRANSLATION_DOMAIN=\"kdeconnect-plugins\")
+ 
+ add_subdirectory(ping)
++add_subdirectory(dmontheme)
+ add_subdirectory(connectivity-report)
+ add_subdirectory(remotecommands)
+ add_subdirectory(remotecontrol)
+diff --git a/plugins/dmontheme/CMakeLists.txt b/plugins/dmontheme/CMakeLists.txt
+new file mode 100644
+index 0000000..f2cbcd6
+--- /dev/null
++++ b/plugins/dmontheme/CMakeLists.txt
+@@ -0,0 +1,5 @@
++kdeconnect_add_plugin(kdeconnect_dmontheme SOURCES dmonthemeplugin.cpp)
++target_link_libraries(kdeconnect_dmontheme
++    kdeconnectcore
++    Qt::Core
++)
+diff --git a/plugins/dmontheme/dmonthemeplugin.cpp b/plugins/dmontheme/dmonthemeplugin.cpp
+new file mode 100644
+index 0000000..9c058b5
+--- /dev/null
++++ b/plugins/dmontheme/dmonthemeplugin.cpp
+@@ -0,0 +1,88 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++#include "dmonthemeplugin.h"
++
++#include <KPluginFactory>
++
++#include <QFile>
++#include <QFileInfo>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QStandardPaths>
++
++K_PLUGIN_CLASS_WITH_JSON(DmonThemePlugin, "kdeconnect_dmontheme.json")
++
++DmonThemePlugin::DmonThemePlugin(QObject *parent, const QVariantList &args)
++    : KdeConnectPlugin(parent, args)
++    , m_file(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/dmon/theme/tokens.json"))
++{
++    m_settle.setSingleShot(true);
++    m_settle.setInterval(250);
++    connect(&m_settle, &QTimer::timeout, this, [this] {
++        watch();
++        send(false);
++    });
++    connect(&m_watcher, &QFileSystemWatcher::fileChanged, &m_settle, qOverload<>(&QTimer::start));
++    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_settle, qOverload<>(&QTimer::start));
++    watch();
++}
++
++void DmonThemePlugin::watch()
++{
++    // The file is replaced rather than written to, which ends the watch on it. The directory stays.
++    for (const auto &path : {m_file, QFileInfo(m_file).path()}) {
++        if (QFileInfo::exists(path) && !m_watcher.files().contains(path) && !m_watcher.directories().contains(path)) {
++            m_watcher.addPath(path);
++        }
++    }
++}
++
++QString DmonThemePlugin::theme() const
++{
++    QFile file(m_file);
++    if (!file.open(QIODevice::ReadOnly)) {
++        return {};
++    }
++    const auto tokens = QJsonDocument::fromJson(file.read(64 * 1024)).object();
++    const auto colors = tokens.value(QStringLiteral("colors")).toObject();
++    if (colors.isEmpty()) {
++        return {};
++    }
++    // Only what the phone needs. The wallpaper path and the rest stay here.
++    QJsonObject picked;
++    for (const auto &key : {"bg0", "bg1", "surface", "elevated", "border", "fg", "fg2", "fg3", "accent", "on_accent", "accent_ink", "error_ink", "info"}) {
++        const auto name = QString::fromLatin1(key);
++        if (colors.value(name).isString()) {
++            picked.insert(name, colors.value(name));
++        }
++    }
++    const QJsonObject theme{{QStringLiteral("name"), tokens.value(QStringLiteral("name"))},
++                            {QStringLiteral("mode"), tokens.value(QStringLiteral("mode"))},
++                            {QStringLiteral("colors"), picked}};
++    return QString::fromUtf8(QJsonDocument(theme).toJson(QJsonDocument::Compact));
++}
++
++void DmonThemePlugin::send(bool always)
++{
++    const auto current = theme();
++    if (current.isEmpty() || (!always && current == m_sent)) {
++        return;
++    }
++    NetworkPacket np(QStringLiteral("dmon.theme"));
++    np.set<QString>(QStringLiteral("theme"), current);
++    if (sendPacket(np)) {
++        m_sent = current;
++    }
++}
++
++void DmonThemePlugin::receivePacket(const NetworkPacket &)
++{
++    send(true);
++}
++
++void DmonThemePlugin::connected()
++{
++    send(true);
++}
++
++#include "dmonthemeplugin.moc"
++#include "moc_dmonthemeplugin.cpp"
+diff --git a/plugins/dmontheme/dmonthemeplugin.h b/plugins/dmontheme/dmonthemeplugin.h
+new file mode 100644
+index 0000000..5d054c5
+--- /dev/null
++++ b/plugins/dmontheme/dmonthemeplugin.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++#pragma once
++
++#include <QFileSystemWatcher>
++#include <QTimer>
++
++#include <core/kdeconnectplugin.h>
++
++/** Sends the name and colors of the current Dmon theme, and sends them again when the theme changes. */
++class DmonThemePlugin : public KdeConnectPlugin
++{
++    Q_OBJECT
++
++public:
++    explicit DmonThemePlugin(QObject *parent, const QVariantList &args);
++
++    void receivePacket(const NetworkPacket &np) override;
++    void connected() override;
++
++private:
++    void watch();
++    QString theme() const;
++    void send(bool always);
++
++    QString m_file;
++    QString m_sent;
++    QFileSystemWatcher m_watcher;
++    QTimer m_settle;
++};
+diff --git a/plugins/dmontheme/kdeconnect_dmontheme.json b/plugins/dmontheme/kdeconnect_dmontheme.json
+new file mode 100644
+index 0000000..42e5fe4
+--- /dev/null
++++ b/plugins/dmontheme/kdeconnect_dmontheme.json
+@@ -0,0 +1,16 @@
++{
++    "$schema": "../kdeconnect.schema.json",
++    "KPlugin": {
++        "Description": "Lets a paired phone use the colors of the current Dmon theme",
++        "EnabledByDefault": true,
++        "Icon": "preferences-desktop-theme",
++        "License": "GPL",
++        "Name": "Dmon theme"
++    },
++    "X-KdeConnect-OutgoingPacketType": [
++        "dmon.theme"
++    ],
++    "X-KdeConnect-SupportedPacketType": [
++        "dmon.theme.request"
++    ]
++}

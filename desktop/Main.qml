@@ -46,8 +46,23 @@ ApplicationWindow {
         readonly property color iconSurface: Qt.tint(raised, Qt.alpha(accent, 0.065))
         readonly property color selectedSurface: Qt.tint(raised, Qt.alpha(accent, 0.09))
         // Dmon publishes separate text shades because a fill accent can be too pale to read on a light theme.
-        readonly property color accentInk: colors.accent_ink || accent
-        readonly property color dangerInk: colors.error_ink || danger
+        readonly property color accentInk: readable(colors.accent_ink || accent)
+        readonly property color dangerInk: readable(colors.error_ink || danger)
+
+        function luminance(shade: color): real {
+            const part = value => value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4)
+            return 0.2126 * part(shade.r) + 0.7152 * part(shade.g) + 0.0722 * part(shade.b)
+        }
+        // Moves a text shade towards the foreground until it reads at 4.5:1 on the most tinted surface.
+        function readable(shade: color): color {
+            const behind = luminance(Qt.tint(raised, Qt.alpha(accent, 0.14)))
+            for (let step = 0; step <= 20; ++step) {
+                const ink = Qt.tint(shade, Qt.alpha(foreground, step / 20))
+                const front = luminance(ink)
+                if ((Math.max(front, behind) + 0.05) / (Math.min(front, behind) + 0.05) >= 4.5) return ink
+            }
+            return foreground
+        }
         readonly property string family: plus.theme.font || ["JetBrainsMono Nerd Font", "JetBrains Mono"]
             .find(name => Qt.fontFamilies().includes(name)) || Qt.application.font.family
         readonly property font font: Qt.font({family: family, pixelSize: 13})

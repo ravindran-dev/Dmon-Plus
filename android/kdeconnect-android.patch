@@ -1,5 +1,5 @@
 diff --git a/build.gradle.kts b/build.gradle.kts
-index befd003..b1c35b7 100644
+index befd003..dd65cf8 100644
 --- a/build.gradle.kts
 +++ b/build.gradle.kts
 @@ -39,11 +39,11 @@ android {
@@ -12,8 +12,8 @@ index befd003..b1c35b7 100644
          targetSdk = 37
 -        versionCode = 13706
 -        versionName = "1.37.6"
-+        versionCode = 8
-+        versionName = "0.1.7"
++        versionCode = 9
++        versionName = "0.1.8"
          proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
      }
      buildFeatures {
@@ -122,6 +122,26 @@ index c895078..89cdb43 100644
          return TrustedDevices.getDeviceSettings(context, deviceId).getBoolean(pluginKey, enabledByDefault)
      }
  
+diff --git a/src/main/java/org/kde/kdeconnect/KdeConnect.kt b/src/main/java/org/kde/kdeconnect/KdeConnect.kt
+index 32a4b4a..ed2a27b 100644
+--- a/src/main/java/org/kde/kdeconnect/KdeConnect.kt
++++ b/src/main/java/org/kde/kdeconnect/KdeConnect.kt
+@@ -27,6 +27,7 @@ import org.kde.kdeconnect.helpers.security.RsaHelper
+ import org.kde.kdeconnect.helpers.security.SslHelper
+ import org.kde.kdeconnect.plugins.Plugin
+ import org.kde.kdeconnect.plugins.PluginFactory
++import org.kde.kdeconnect.ui.DmonPalette
+ import org.kde.kdeconnect.ui.ThemeUtil
+ import org.kde.kdeconnect_tp.BuildConfig
+ import org.slf4j.impl.HandroidLoggerAdapter
+@@ -55,6 +56,7 @@ class KdeConnect : Application() {
+         _instance = this
+         setupSL4JLogging()
+         Log.d("KdeConnect/Application", "onCreate")
++        DmonPalette.install(this)
+         ThemeUtil.setUserPreferredTheme(this)
+         DeviceHelper.initializeDeviceId(this)
+         RsaHelper.initialiseRsaKeys(this)
 diff --git a/src/main/java/org/kde/kdeconnect/extensions/Window.kt b/src/main/java/org/kde/kdeconnect/extensions/Window.kt
 index 6307b52..b64c95e 100644
 --- a/src/main/java/org/kde/kdeconnect/extensions/Window.kt
@@ -381,6 +401,49 @@ index 3a70423..974fd21 100644
          }
      }
  
+diff --git a/src/main/java/org/kde/kdeconnect/plugins/dmontheme/DmonThemePlugin.kt b/src/main/java/org/kde/kdeconnect/plugins/dmontheme/DmonThemePlugin.kt
+new file mode 100644
+index 0000000..65cc00a
+--- /dev/null
++++ b/src/main/java/org/kde/kdeconnect/plugins/dmontheme/DmonThemePlugin.kt
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++package org.kde.kdeconnect.plugins.dmontheme
++
++import org.kde.kdeconnect.NetworkPacket
++import org.kde.kdeconnect.plugins.Plugin
++import org.kde.kdeconnect.plugins.PluginFactory.LoadablePlugin
++import org.kde.kdeconnect.ui.DmonPalette
++import org.kde.kdeconnect_tp.R
++
++/** Receives the colours of the Dmon theme on the PC. The user's theme setting decides whether the app uses them. */
++@LoadablePlugin
++class DmonThemePlugin : Plugin() {
++    override val displayName: String
++        get() = context.getString(R.string.dmon_theme_plugin)
++
++    override val description: String
++        get() = context.getString(R.string.dmon_theme_plugin_description)
++
++    override fun onCreate() {
++        super.onCreate()
++        device.sendPacket(NetworkPacket(PACKET_TYPE_THEME_REQUEST))
++    }
++
++    override fun onPacketReceived(np: NetworkPacket): Boolean {
++        if (np.type != PACKET_TYPE_THEME) return false
++        DmonPalette.receive(context, np.getString("theme", ""))
++        return true
++    }
++
++    override val supportedPacketTypes: Array<String> = arrayOf(PACKET_TYPE_THEME)
++    override val outgoingPacketTypes: Array<String> = arrayOf(PACKET_TYPE_THEME_REQUEST)
++
++    private companion object {
++        const val PACKET_TYPE_THEME = "dmon.theme"
++        const val PACKET_TYPE_THEME_REQUEST = "dmon.theme.request"
++    }
++}
 diff --git a/src/main/java/org/kde/kdeconnect/plugins/mpris/MprisActivity.kt b/src/main/java/org/kde/kdeconnect/plugins/mpris/MprisActivity.kt
 index f234b42..ed1f63d 100644
 --- a/src/main/java/org/kde/kdeconnect/plugins/mpris/MprisActivity.kt
@@ -1453,7 +1516,7 @@ index 0000000..5e05146
 +}
 diff --git a/src/main/java/org/kde/kdeconnect/ui/DmonGlassLayout.kt b/src/main/java/org/kde/kdeconnect/ui/DmonGlassLayout.kt
 new file mode 100644
-index 0000000..c0ba9db
+index 0000000..a0c0f1c
 --- /dev/null
 +++ b/src/main/java/org/kde/kdeconnect/ui/DmonGlassLayout.kt
 @@ -0,0 +1,100 @@
@@ -1481,9 +1544,9 @@ index 0000000..c0ba9db
 +
 +/** The page background: the window colour with a faint glow, so that glass has something to bend. */
 +internal class DmonGlow(context: Context) : Drawable() {
-+    private val base = ContextCompat.getColor(context, R.color.dmon_window)
-+    private val accent = ContextCompat.getColor(context, R.color.dmon_glow_top)
-+    private val cool = ContextCompat.getColor(context, R.color.dmon_glow)
++    private val base = DmonPalette.active?.window ?: ContextCompat.getColor(context, R.color.dmon_window)
++    private val accent = DmonPalette.active?.glow ?: ContextCompat.getColor(context, R.color.dmon_glow_top)
++    private val cool = DmonPalette.active?.cool ?: ContextCompat.getColor(context, R.color.dmon_glow)
 +    private val top = Paint(Paint.ANTI_ALIAS_FLAG)
 +    private val bottom = Paint(Paint.ANTI_ALIAS_FLAG)
 +
@@ -1556,6 +1619,130 @@ index 0000000..c0ba9db
 +    private companion object {
 +        val OVERLAYS = intArrayOf(R.id.dmon_dock, R.id.dmon_menu)
 +    }
++}
+diff --git a/src/main/java/org/kde/kdeconnect/ui/DmonPalette.kt b/src/main/java/org/kde/kdeconnect/ui/DmonPalette.kt
+new file mode 100644
+index 0000000..35b77df
+--- /dev/null
++++ b/src/main/java/org/kde/kdeconnect/ui/DmonPalette.kt
+@@ -0,0 +1,118 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++package org.kde.kdeconnect.ui
++
++import android.annotation.SuppressLint
++import android.app.Activity
++import android.app.Application
++import android.content.Context
++import android.os.Build
++import android.os.Bundle
++import android.os.Handler
++import android.os.Looper
++import androidx.annotation.ColorInt
++import androidx.compose.runtime.mutableStateOf
++import androidx.core.graphics.ColorUtils
++import androidx.preference.PreferenceManager
++import com.google.android.material.color.ColorResourcesOverride
++import org.json.JSONObject
++import org.kde.kdeconnect_tp.R
++
++/** The colours of the Dmon theme on the PC, for the "Match my PC" theme. */
++internal object DmonPalette {
++    data class Palette(
++        val name: String, val dark: Boolean,
++        @ColorInt val window: Int, @ColorInt val low: Int, @ColorInt val surface: Int, @ColorInt val elevated: Int, @ColorInt val outline: Int,
++        @ColorInt val text: Int, @ColorInt val textSoft: Int, @ColorInt val textFaint: Int,
++        @ColorInt val accent: Int, @ColorInt val onAccent: Int, @ColorInt val glow: Int, @ColorInt val cool: Int,
++        @ColorInt val error: Int, @ColorInt val onError: Int,
++    )
++
++    private const val STORE = "dmon_palette"
++    private val current = mutableStateOf<Palette?>(null)
++    private val activities = mutableSetOf<Activity>()
++
++    /** The palette to draw with, or null when the app uses its own colours. Reading it in Compose follows changes. */
++    val active: Palette? get() = current.value
++
++    fun stored(context: Context): Palette? = parse(preferences(context).getString(STORE, null))
++
++    /** Reads the colours, or returns null when they are incomplete or their text could not be read. */
++    fun parse(json: String?): Palette? = runCatching {
++        val theme = JSONObject(json ?: return null)
++        val colors = theme.getJSONObject("colors")
++        fun color(key: String, fallback: Int? = null): Int {
++            val value = colors.optString(key)
++            if (!HEX.matches(value)) return fallback ?: throw IllegalArgumentException(key)
++            return value.drop(1).toInt(16) or 0xFF000000.toInt()
++        }
++        fun on(background: Int, preferred: Int? = null): Int =
++            preferred?.takeIf { ColorUtils.calculateContrast(it, background) >= READABLE }
++                ?: listOf(DARK_INK, LIGHT_INK).maxBy { ColorUtils.calculateContrast(it, background) }
++        val window = color("bg0")
++        val text = color("fg")
++        val soft = color("fg2")
++        // Fill colours can be too pale for text on a light theme, so Dmon has separate ones for text.
++        // The selected tab and raised rows are the hardest backgrounds to read on.
++        val hardest = listOf(ColorUtils.blendARGB(window, text, .14f), color("elevated"))
++        fun readable(ink: Int): Int = (0..20).map { ColorUtils.blendARGB(ink, text, it / 20f) }
++            .firstOrNull { shade -> hardest.all { ColorUtils.calculateContrast(shade, it) >= READABLE } } ?: text
++        val accent = readable(color("accent_ink", color("accent")))
++        val error = readable(color("error_ink", if (theme.getString("mode") == "light") 0xFF9B2C22.toInt() else 0xFFFFAAA5.toInt()))
++        if (listOf(text, soft).any { ColorUtils.calculateContrast(it, window) < READABLE }) return null
++        Palette(
++            name = theme.optString("name").take(40), dark = theme.getString("mode") != "light",
++            window = window, low = color("bg1"), surface = color("surface"), elevated = color("elevated"), outline = color("border"),
++            text = text, textSoft = soft, textFaint = color("fg3", soft),
++            accent = accent, onAccent = on(accent, color("on_accent", window)), glow = color("accent"), cool = color("info", accent),
++            error = error, onError = on(error),
++        )
++    }.getOrNull()
++
++    /** Called from the network thread when the PC sends its theme. */
++    fun receive(context: Context, json: String) {
++        if (json.length > 4096 || parse(json) == null) return
++        val store = preferences(context)
++        if (store.getString(STORE, null) == json) return
++        store.edit().putString(STORE, json).apply()
++        Handler(Looper.getMainLooper()).post { ThemeUtil.setUserPreferredTheme(context) }
++    }
++
++    /** Uses [palette], or the app's own colours for null, on every open page. */
++    fun use(palette: Palette?) {
++        if (current.value == palette) return
++        current.value = palette
++        activities.toList().forEach(Activity::recreate)
++    }
++
++    fun install(application: Application) = application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
++        override fun onActivityPreCreated(activity: Activity, state: Bundle?) = colour(activity)
++        override fun onActivityCreated(activity: Activity, state: Bundle?) { activities += activity }
++        override fun onActivityDestroyed(activity: Activity) { activities -= activity }
++        override fun onActivityStarted(activity: Activity) = Unit
++        override fun onActivityResumed(activity: Activity) = Unit
++        override fun onActivityPaused(activity: Activity) = Unit
++        override fun onActivityStopped(activity: Activity) = Unit
++        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
++    })
++
++    /** Gives views that aren't drawn by Compose the same colours. Android 10 and older keep the app's own for those. */
++    @SuppressLint("RestrictedApi") // Replaces colour resources, as Material's own dynamic colours do
++    private fun colour(activity: Activity) {
++        val palette = active ?: return
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
++        val applied = ColorResourcesOverride.getInstance()?.applyIfPossible(activity, mapOf(
++            R.color.dmon_pc_window to palette.window, R.color.dmon_pc_accent to palette.accent, R.color.dmon_pc_on_accent to palette.onAccent,
++            R.color.dmon_pc_surface to palette.surface, R.color.dmon_pc_elevated to palette.elevated, R.color.dmon_pc_outline to palette.outline,
++            R.color.dmon_pc_text to palette.text, R.color.dmon_pc_text_soft to palette.textSoft,
++            R.color.dmon_pc_error to palette.error, R.color.dmon_pc_on_error to palette.onError,
++        ))
++        if (applied == true) activity.theme.applyStyle(R.style.DmonPcColors, true)
++    }
++
++    private fun preferences(context: Context) = PreferenceManager.getDefaultSharedPreferences(context)
++
++    private val HEX = Regex("#[0-9a-fA-F]{6}")
++    private const val READABLE = 4.5
++    private const val DARK_INK = 0xFF0A0A0B.toInt()
++    private const val LIGHT_INK = 0xFFFFFFFF.toInt()
 +}
 diff --git a/src/main/java/org/kde/kdeconnect/ui/MainActivity.kt b/src/main/java/org/kde/kdeconnect/ui/MainActivity.kt
 index 30a1278..c0bcabe 100644
@@ -2049,7 +2236,7 @@ index 881987c..e1d44c8 100644
          activity?.addMenuProvider(menuProvider, viewLifecycleOwner, Lifecycle.State.RESUMED)
  
 diff --git a/src/main/java/org/kde/kdeconnect/ui/SettingsFragment.kt b/src/main/java/org/kde/kdeconnect/ui/SettingsFragment.kt
-index 16d45d6..5bf0e61 100644
+index 16d45d6..fcd38c7 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/SettingsFragment.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/SettingsFragment.kt
 @@ -27,6 +27,7 @@ import androidx.activity.result.ActivityResultLauncher
@@ -2083,11 +2270,39 @@ index 16d45d6..5bf0e61 100644
      }
  
      override fun onDestroyView() {
+@@ -130,13 +136,16 @@ class SettingsFragment : PreferenceFragmentCompat() {
+         key = KEY_APP_THEME
+         setTitle(R.string.theme_dialog_title)
+         setDialogTitle(R.string.theme_dialog_title)
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) setEntries(R.array.theme_list_v28) else setEntries(R.array.theme_list)
+-        setEntryValues(R.array.theme_list_values)
+-        setDefaultValue(ThemeUtil.DEFAULT_MODE)
+-        summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
++        entries = arrayOf(getString(R.string.dmon_theme_pc)) + resources.getStringArray(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) R.array.theme_list_v28 else R.array.theme_list)
++        entryValues = arrayOf(ThemeUtil.PC_MODE) + resources.getStringArray(R.array.theme_list_values)
++        setDefaultValue(ThemeUtil.PC_MODE)
++        summaryProvider = Preference.SummaryProvider<ListPreference> {
++            if (it.value != ThemeUtil.PC_MODE) it.entry
++            else DmonPalette.stored(context)?.let { palette -> getString(R.string.dmon_theme_pc_named, palette.name) } ?: getString(R.string.dmon_theme_pc_waiting)
++        }
+         onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _: Preference?, new: Any? ->
+             if (new is String) {
+-                applyTheme(new)
++                applyTheme(context, new)
+             }
+             true
+         }
 diff --git a/src/main/java/org/kde/kdeconnect/ui/ThemeUtil.kt b/src/main/java/org/kde/kdeconnect/ui/ThemeUtil.kt
-index 4a902f8..6ef828b 100644
+index 4a902f8..536315d 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/ThemeUtil.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/ThemeUtil.kt
-@@ -10,7 +10,6 @@ import android.os.Build
+@@ -5,12 +5,11 @@
+  */
+ package org.kde.kdeconnect.ui
+ 
+-import android.app.Application
++import android.content.Context
+ import android.os.Build
  import android.util.Log
  import androidx.appcompat.app.AppCompatDelegate
  import androidx.preference.PreferenceManager
@@ -2095,12 +2310,45 @@ index 4a902f8..6ef828b 100644
  
  /**
   * Utilities for working with android [Themes][android.content.res.Resources.Theme].
-@@ -55,7 +54,6 @@ object ThemeUtil {
+@@ -21,9 +20,13 @@ object ThemeUtil {
+     @Suppress("MemberVisibilityCanBePrivate")
+     const val DARK_MODE: String = "dark"
+     const val DEFAULT_MODE: String = "default"
++    /** Follows the Dmon theme of the PC. The system decides until a PC has sent its theme. */
++    const val PC_MODE: String = "pc"
+ 
+-    fun applyTheme(themePref: String) {
+-        when (themePref) {
++    fun applyTheme(context: Context, themePref: String) {
++        val palette = if (themePref == PC_MODE) DmonPalette.stored(context) else null
++        DmonPalette.use(palette)
++        when (if (palette == null) themePref else if (palette.dark) DARK_MODE else LIGHT_MODE) {
+             LIGHT_MODE -> {
+                 AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
+             }
+@@ -33,7 +36,7 @@ object ThemeUtil {
+             }
+ 
+             else -> {
+-                if (themePref == DEFAULT_MODE) {
++                if (themePref == DEFAULT_MODE || themePref == PC_MODE) {
+                     Log.d("ThemeUtil", "Theme preference not set, using system default.")
+                 } else {
+                     Log.w("ThemeUtil", "Unknown theme preference: $themePref, falling back to system default.")
+@@ -51,11 +54,10 @@ object ThemeUtil {
+     /**
+      * Called when an activity is created for the first time to reliably load the correct theme.
+      */
+-    fun setUserPreferredTheme(application: Application) {
++    fun setUserPreferredTheme(context: Context) {
          val appTheme = PreferenceManager
-             .getDefaultSharedPreferences(application)
-             .getString("theme_pref", DEFAULT_MODE)!!
+-            .getDefaultSharedPreferences(application)
+-            .getString("theme_pref", DEFAULT_MODE)!!
 -        DynamicColors.applyToActivitiesIfAvailable(application)
-         applyTheme(appTheme)
+-        applyTheme(appTheme)
++            .getDefaultSharedPreferences(context)
++            .getString("theme_pref", PC_MODE)!!
++        applyTheme(context, appTheme)
      }
  }
 diff --git a/src/main/java/org/kde/kdeconnect/ui/about/ApplicationAboutData.kt b/src/main/java/org/kde/kdeconnect/ui/about/ApplicationAboutData.kt
@@ -5582,10 +5830,10 @@ index 0000000..46967a6
 +    }
 +}
 diff --git a/src/main/java/org/kde/kdeconnect/ui/compose/KdeTheme.kt b/src/main/java/org/kde/kdeconnect/ui/compose/KdeTheme.kt
-index 622702f..5561d56 100644
+index 622702f..e2f1776 100644
 --- a/src/main/java/org/kde/kdeconnect/ui/compose/KdeTheme.kt
 +++ b/src/main/java/org/kde/kdeconnect/ui/compose/KdeTheme.kt
-@@ -7,30 +7,83 @@
+@@ -7,30 +7,101 @@
  package org.kde.kdeconnect.ui.compose
  
  import android.content.Context
@@ -5599,6 +5847,7 @@ index 622702f..5561d56 100644
 -import androidx.compose.material3.dynamicLightColorScheme
  import androidx.compose.material3.lightColorScheme
 +import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.lerp
  import androidx.compose.runtime.Composable
 +import androidx.compose.runtime.CompositionLocalProvider
 +import androidx.compose.ui.text.TextStyle
@@ -5606,6 +5855,7 @@ index 622702f..5561d56 100644
 +import androidx.compose.ui.text.font.FontFamily
 +import androidx.compose.ui.text.font.FontWeight
 +import androidx.compose.ui.platform.LocalDensity
++import org.kde.kdeconnect.ui.DmonPalette
 +import org.kde.kdeconnect.ui.MainActivity
 +import org.kde.kdeconnect_tp.R
 +
@@ -5634,7 +5884,23 @@ index 622702f..5561d56 100644
 -            true -> dynamicDarkColorScheme(context)
 -            false -> dynamicLightColorScheme(context)
 -        }
-+    val colorScheme = if (isSystemInDarkTheme()) {
++    val palette = DmonPalette.active
++    val colorScheme = if (palette != null) {
++        val window = Color(palette.window)
++        val surface = Color(palette.surface)
++        val elevated = Color(palette.elevated)
++        val text = Color(palette.text)
++        val accent = Color(palette.accent)
++        val onAccent = Color(palette.onAccent)
++        (if (palette.dark) darkColorScheme() else lightColorScheme()).copy(primary = accent, onPrimary = onAccent,
++            background = window, surface = window, surfaceContainer = surface, surfaceContainerHigh = lerp(surface, elevated, .5f),
++            surfaceContainerHighest = elevated, outlineVariant = Color(palette.outline), onSurface = text, onSurfaceVariant = Color(palette.textSoft),
++            error = Color(palette.error), onError = Color(palette.onError), onBackground = text, surfaceVariant = elevated,
++            outline = Color(palette.textFaint), surfaceContainerLow = Color(palette.low), surfaceContainerLowest = window,
++            primaryContainer = elevated, onPrimaryContainer = text, secondary = accent, onSecondary = onAccent,
++            secondaryContainer = elevated, onSecondaryContainer = text, tertiary = accent, onTertiary = onAccent,
++            tertiaryContainer = elevated, onTertiaryContainer = text)
++    } else if (isSystemInDarkTheme()) {
 +        darkColorScheme(primary = Color(0xFFC0F84C), onPrimary = Color(0xFF172106),
 +            background = Color(0xFF0B0E10), surface = Color(0xFF0B0E10),
 +            surfaceContainer = Color(0xFF151B21), surfaceContainerHigh = Color(0xFF181E25),
@@ -7262,6 +7528,20 @@ index 5b45e54..151e05a 100644
  
          </LinearLayout>
      </RelativeLayout>
+diff --git a/src/main/res/layout/activity_mpris.xml b/src/main/res/layout/activity_mpris.xml
+index c219340..c08a351 100644
+--- a/src/main/res/layout/activity_mpris.xml
++++ b/src/main/res/layout/activity_mpris.xml
+@@ -23,7 +23,8 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+         <com.google.android.material.appbar.MaterialToolbar
+             android:id="@+id/toolbar"
+             android:layout_width="match_parent"
+-            android:layout_height="?attr/actionBarSize" />
++            android:layout_height="?attr/actionBarSize"
++            app:titleTextAppearance="@style/DmonToolbarTitle" />
+ 
+         <com.google.android.material.tabs.TabLayout
+             android:id="@+id/mpris_tabs"
 diff --git a/src/main/res/layout/fragment_storage_preference_dialog.xml b/src/main/res/layout/fragment_storage_preference_dialog.xml
 index b0e4a73..4433c42 100644
 --- a/src/main/res/layout/fragment_storage_preference_dialog.xml
@@ -7431,11 +7711,32 @@ index 0000000..822d9d8
 +<resources>
 +    <item name="dmon_more" type="id"/>
 +</resources>
+diff --git a/src/main/res/values/dmon_pc_colors.xml b/src/main/res/values/dmon_pc_colors.xml
+new file mode 100644
+index 0000000..21ecbfe
+--- /dev/null
++++ b/src/main/res/values/dmon_pc_colors.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only -->
++<!-- Replaced while the app runs by the colours of the Dmon theme on the PC. See DmonPalette. -->
++<resources>
++    <color name="dmon_pc_window">#808080</color>
++    <color name="dmon_pc_accent">#808080</color>
++    <color name="dmon_pc_on_accent">#808080</color>
++    <color name="dmon_pc_surface">#808080</color>
++    <color name="dmon_pc_elevated">#808080</color>
++    <color name="dmon_pc_outline">#808080</color>
++    <color name="dmon_pc_text">#808080</color>
++    <color name="dmon_pc_text_soft">#808080</color>
++    <color name="dmon_pc_error">#808080</color>
++    <color name="dmon_pc_on_error">#808080</color>
++</resources>
 diff --git a/src/main/res/values/strings.xml b/src/main/res/values/strings.xml
-index d7095b8..c9da85a 100644
+index d7095b8..4903e4a 100644
 --- a/src/main/res/values/strings.xml
 +++ b/src/main/res/values/strings.xml
-@@ -14,6 +14,77 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+@@ -14,6 +14,82 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
          We really appreciate your translations, but make sure to submit them by working with the proper team!
    -->
      <string name="kde_connect">KDE Connect</string>
@@ -7476,6 +7777,11 @@ index d7095b8..c9da85a 100644
 +    <string name="dmon_open">Open</string>
 +    <string name="dmon_file_missing">This file is no longer where it was saved. It may have been moved or deleted.</string>
 +    <string name="dmon_file_no_app">No app on this phone can open this file.</string>
++    <string name="dmon_theme_pc">Match my PC</string>
++    <string name="dmon_theme_pc_named">Match my PC, %1$s</string>
++    <string name="dmon_theme_pc_waiting">Match my PC. Connect to Dmon Plus on your PC to get its colours.</string>
++    <string name="dmon_theme_plugin">PC theme colours</string>
++    <string name="dmon_theme_plugin_description">Receive the colours of the Dmon theme on your PC</string>
 +    <string name="dmon_offline">Offline</string>
 +    <string name="dmon_open_sidebar">Open sidebar</string>
 +    <string name="dmon_is_connected">%1$s is connected.</string>
@@ -7514,7 +7820,7 @@ index d7095b8..c9da85a 100644
      <string name="foreground_notification_no_devices">Not connected to any device</string>
      <string name="foreground_notification_devices">Connected to: %s</string>
 diff --git a/src/main/res/values/styles.xml b/src/main/res/values/styles.xml
-index 20718e6..126a519 100644
+index 20718e6..7a24c1d 100644
 --- a/src/main/res/values/styles.xml
 +++ b/src/main/res/values/styles.xml
 @@ -6,8 +6,37 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
@@ -7556,7 +7862,70 @@ index 20718e6..126a519 100644
          <!-- Drawable definitions and overrides -->
  
          <item name="materialCardViewStyle">@style/KdeConnectCardStyle</item>
-@@ -38,7 +67,16 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+@@ -25,6 +54,62 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
+ 
+     <style name="KdeConnectTheme" parent="KdeConnectThemeBase" />
+ 
++    <!-- Laid over any theme when the app matches the PC -->
++    <style name="DmonPcColors">
++        <item name="colorPrimary">@color/dmon_pc_accent</item>
++        <item name="colorOnPrimary">@color/dmon_pc_on_accent</item>
++        <item name="colorPrimaryContainer">@color/dmon_pc_elevated</item>
++        <item name="colorOnPrimaryContainer">@color/dmon_pc_text</item>
++        <item name="colorSecondary">@color/dmon_pc_accent</item>
++        <item name="colorOnSecondary">@color/dmon_pc_on_accent</item>
++        <item name="colorSecondaryContainer">@color/dmon_pc_elevated</item>
++        <item name="colorOnSecondaryContainer">@color/dmon_pc_text</item>
++        <item name="colorTertiary">@color/dmon_pc_accent</item>
++        <item name="colorOnTertiary">@color/dmon_pc_on_accent</item>
++        <item name="android:colorBackground">@color/dmon_pc_window</item>
++        <item name="colorOnBackground">@color/dmon_pc_text</item>
++        <item name="colorSurface">@color/dmon_pc_window</item>
++        <item name="colorBackgroundFloating">@color/dmon_pc_surface</item>
++        <item name="colorOnSurface">@color/dmon_pc_text</item>
++        <item name="colorOnSurfaceVariant">@color/dmon_pc_text_soft</item>
++        <item name="colorSurfaceContainerLow">@color/dmon_pc_surface</item>
++        <item name="colorSurfaceContainer">@color/dmon_pc_surface</item>
++        <item name="colorSurfaceContainerHigh">@color/dmon_pc_surface</item>
++        <item name="colorSurfaceContainerHighest">@color/dmon_pc_elevated</item>
++        <item name="colorOutline">@color/dmon_pc_text_soft</item>
++        <item name="colorOutlineVariant">@color/dmon_pc_outline</item>
++        <item name="colorError">@color/dmon_pc_error</item>
++        <item name="colorOnError">@color/dmon_pc_on_error</item>
++        <item name="colorOnTertiaryContainer">@color/dmon_pc_text</item>
++        <item name="colorTertiaryContainer">@color/dmon_pc_elevated</item>
++        <item name="colorSurfaceVariant">@color/dmon_pc_elevated</item>
++        <item name="colorPrimaryInverse">@color/dmon_pc_accent</item>
++        <item name="colorSurfaceInverse">@color/dmon_pc_text</item>
++        <item name="colorOnSurfaceInverse">@color/dmon_pc_window</item>
++        <item name="colorSurfaceBright">@color/dmon_pc_elevated</item>
++        <item name="colorSurfaceDim">@color/dmon_pc_window</item>
++        <item name="colorSurfaceContainerLowest">@color/dmon_pc_window</item>
++        <item name="colorErrorContainer">@color/dmon_pc_elevated</item>
++        <item name="colorOnErrorContainer">@color/dmon_pc_error</item>
++        <!-- Material's overlay for replaced colours also replaces these with fixed ones -->
++        <item name="android:textColorPrimary">?attr/colorOnSurface</item>
++        <item name="android:textColorPrimaryInverse">?attr/colorOnSurfaceInverse</item>
++        <item name="android:textColorSecondary">?attr/colorOnSurfaceVariant</item>
++        <item name="android:textColorSecondaryInverse">?attr/colorOnSurfaceInverse</item>
++        <item name="android:textColorTertiary">?attr/colorOnSurfaceVariant</item>
++        <item name="android:textColorTertiaryInverse">?attr/colorOnSurfaceInverse</item>
++        <item name="android:textColorPrimaryDisableOnly">?attr/colorOnSurface</item>
++        <item name="android:textColorPrimaryInverseDisableOnly">?attr/colorOnSurfaceInverse</item>
++        <item name="android:textColorHint">?attr/colorOnSurfaceVariant</item>
++        <item name="android:textColorHintInverse">?attr/colorOnSurfaceInverse</item>
++        <item name="android:textColorHighlight">@color/dmon_pc_outline</item>
++        <item name="android:textColorHighlightInverse">@color/dmon_pc_outline</item>
++        <item name="android:textColorAlertDialogListItem">?attr/colorOnSurface</item>
++        <item name="android:colorControlActivated">?attr/colorPrimary</item>
++        <item name="android:colorControlNormal">?attr/colorOnSurfaceVariant</item>
++        <item name="android:colorControlHighlight">@color/dmon_pc_outline</item>
++    </style>
++
+     <style name="KdeConnectThemeBase.NoActionBar" parent="KdeConnectTheme">
+         <item name="windowActionBar">false</item>
+         <item name="windowNoTitle">true</item>
+@@ -38,7 +123,16 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
      <style name="KdeConnectTheme.Toolbar" parent="Widget.AppCompat.Toolbar">
      </style>
  
@@ -7568,8 +7937,8 @@ index 20718e6..126a519 100644
 +    </style>
 +
      <style name="KdeConnectDialogStyle" parent="ThemeOverlay.Material3.MaterialAlertDialog">
-+        <item name="colorBackgroundFloating">@color/dmon_surface</item>
-+        <item name="android:colorBackground">@color/dmon_surface</item>
++        <item name="colorBackgroundFloating">?attr/colorSurfaceContainer</item>
++        <item name="android:colorBackground">?attr/colorSurfaceContainer</item>
          <item name="android:layout" tools:ignore="PrivateResource">@layout/m3_alert_dialog</item>
          <item name="dialogCornerRadius" tools:ignore="PrivateResource">@dimen/m3_alert_dialog_corner_size</item>
      </style>
@@ -7872,6 +8241,96 @@ index 0000000..9b1b5ab
 +        controller.pause().stop().destroy()
 +    }
 +}
+diff --git a/src/test/java/org/kde/kdeconnect/ui/DmonPaletteTest.kt b/src/test/java/org/kde/kdeconnect/ui/DmonPaletteTest.kt
+new file mode 100644
+index 0000000..29703b1
+--- /dev/null
++++ b/src/test/java/org/kde/kdeconnect/ui/DmonPaletteTest.kt
+@@ -0,0 +1,64 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only */
++package org.kde.kdeconnect.ui
++
++import androidx.core.graphics.ColorUtils
++import org.json.JSONArray
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++
++@RunWith(RobolectricTestRunner::class)
++class DmonPaletteTest {
++    private fun theme(mode: String = "dark", text: String = "#E4E4E6", accent: String = "#CFCFD2", window: String = "#0A0A0B") =
++        """{"name":"Dmon Mono","mode":"$mode","colors":{"bg0":"$window","bg1":"#111112","surface":"#1A1A1C","elevated":"#222225",
++        "border":"#2E2E31","fg":"$text","fg2":"$text","accent":"$accent","on_accent":"#0A0A0B"}}"""
++
++    @Test
++    fun readsATheme() {
++        val palette = DmonPalette.parse(theme())!!
++        assertEquals("Dmon Mono", palette.name)
++        assertTrue(palette.dark)
++        assertEquals(0xFF0A0A0B.toInt(), palette.window)
++        assertEquals(0xFFCFCFD2.toInt(), palette.accent)
++        assertFalse(DmonPalette.parse(theme("light", "#101010", "#202020", "#F0F0F0"))!!.dark)
++    }
++
++    @Test
++    fun keepsButtonTextReadable() {
++        // The PC's own text colour for the accent would disappear on this one.
++        val palette = DmonPalette.parse(theme("light", "#101010", "#202020", "#F0F0F0"))!!
++        assertTrue(ColorUtils.calculateContrast(palette.onAccent, palette.accent) >= 4.5)
++        assertTrue(ColorUtils.calculateContrast(palette.onError, palette.error) >= 4.5)
++    }
++
++    @Test
++    fun everyDmonThemeIsReadable() {
++        val themes = JSONArray(javaClass.getResource("/dmon-themes.json")!!.readText())
++        assertEquals(12, themes.length())
++        for (index in 0 until themes.length()) {
++            val palette = DmonPalette.parse(themes.getString(index))!!
++            val backgrounds = with(palette) { listOf(window, low, surface, elevated, ColorUtils.blendARGB(window, text, .14f)) }
++            for (ink in with(palette) { listOf(text, textSoft, accent, error) }) for (background in backgrounds) {
++                assertTrue("${palette.name}: ${Integer.toHexString(ink)} on ${Integer.toHexString(background)}",
++                    ColorUtils.calculateContrast(ink, background) >= 4.5)
++            }
++            assertTrue(palette.name, ColorUtils.calculateContrast(palette.onAccent, palette.accent) >= 4.5)
++            assertTrue(palette.name, ColorUtils.calculateContrast(palette.onError, palette.error) >= 4.5)
++        }
++    }
++
++    @Test
++    fun rejectsWhatItCannotUse() {
++        assertNotNull(DmonPalette.parse(theme()))
++        assertNull(DmonPalette.parse(null))
++        assertNull(DmonPalette.parse("not json"))
++        assertNull(DmonPalette.parse("{}"))
++        assertNull(DmonPalette.parse(theme(accent = "red")))
++        assertNull("Text must stand out from the background", DmonPalette.parse(theme(text = "#0B0B0C")))
++    }
++}
+diff --git a/src/test/resources/dmon-themes.json b/src/test/resources/dmon-themes.json
+new file mode 100644
+index 0000000..cbded98
+--- /dev/null
++++ b/src/test/resources/dmon-themes.json
+@@ -0,0 +1,14 @@
++[
++{"name": "Dmon AMOLED", "mode": "dark", "colors": {"bg0": "#000000", "bg1": "#050607", "surface": "#0D1013", "elevated": "#161A1F", "border": "#20262D", "fg": "#F4F6F8", "fg2": "#A4ADB8", "fg3": "#8A929B", "accent": "#B8F53D", "on_accent": "#0B1003", "info": "#79AAFF"}},
++{"name": "Dmon Aurora", "mode": "dark", "colors": {"bg0": "#070B12", "bg1": "#0C1320", "surface": "#121C2B", "elevated": "#1A2638", "border": "#25354B", "fg": "#EEF4FA", "fg2": "#9FB2C7", "fg3": "#8F9FB0", "accent": "#5EF0B4", "on_accent": "#03140C", "info": "#79AAFF"}},
++{"name": "Dmon Carbon", "mode": "dark", "colors": {"bg0": "#161616", "bg1": "#1E1E1E", "surface": "#262626", "elevated": "#333333", "border": "#454545", "fg": "#F4F4F4", "fg2": "#C6C6C6", "fg3": "#AEAEAE", "accent": "#4F9DFF", "on_accent": "#03101F", "info": "#8FC2FF"}},
++{"name": "Dmon Clay", "mode": "light", "colors": {"bg0": "#F9D8CC", "bg1": "#FFEDE7", "surface": "#FFEDE7", "elevated": "#F1C4B4", "border": "#D49C88", "fg": "#2E140A", "fg2": "#4A2618", "fg3": "#6B3F2E", "accent": "#963800", "on_accent": "#FFF3EE", "info": "#1F4FA3"}},
++{"name": "Dmon Cyberpunk", "mode": "dark", "colors": {"bg0": "#0A0812", "bg1": "#110E1C", "surface": "#1A1629", "elevated": "#251F3A", "border": "#352D50", "fg": "#F5F3FB", "fg2": "#B0A9C6", "fg3": "#A39CB9", "accent": "#B07CFF", "on_accent": "#13072B", "info": "#00E5FF"}},
++{"name": "Dmon Dune", "mode": "dark", "colors": {"bg0": "#121110", "bg1": "#1A1917", "surface": "#23211E", "elevated": "#2D2A26", "border": "#3D3933", "fg": "#F3EFE8", "fg2": "#BBB4A8", "fg3": "#A39C90", "accent": "#DCC296", "on_accent": "#1F180B", "info": "#9BB8D9"}},
++{"name": "Dmon Dusk", "mode": "dark", "colors": {"bg0": "#100D14", "bg1": "#17131C", "surface": "#201A27", "elevated": "#2A2332", "border": "#3A3145", "fg": "#F3EEF5", "fg2": "#BCB0C4", "fg3": "#A297AB", "accent": "#E3A6B8", "on_accent": "#25101A", "info": "#9DB4EE"}},
++{"name": "Dmon Ember", "mode": "dark", "colors": {"bg0": "#0D0A08", "bg1": "#15100C", "surface": "#1E1712", "elevated": "#281F18", "border": "#382B21", "fg": "#F7F1EC", "fg2": "#BEAFA2", "fg3": "#A3978C", "accent": "#FF8A3D", "on_accent": "#1A0B02", "info": "#8AB4FF"}},
++{"name": "Dmon Frost", "mode": "light", "colors": {"bg0": "#ECECEC", "bg1": "#F5F5F5", "surface": "#F5F5F5", "elevated": "#E0E0E0", "border": "#B8B8B8", "fg": "#141414", "fg2": "#2E2E2E", "fg3": "#4A4A4A", "accent": "#1A1A1A", "on_accent": "#F5F5F5", "info": "#3A3A3A"}},
++{"name": "Dmon Minimal", "mode": "dark", "colors": {"bg0": "#0B0B0C", "bg1": "#111113", "surface": "#18181B", "elevated": "#212124", "border": "#2C2C30", "fg": "#EDEDEF", "fg2": "#A3A3AA", "fg3": "#98989E", "accent": "#B8F53D", "on_accent": "#0B1003", "info": "#9DB8E8"}},
++{"name": "Dmon Mono", "mode": "dark", "colors": {"bg0": "#0A0A0B", "bg1": "#111112", "surface": "#1A1A1C", "elevated": "#222225", "border": "#2E2E31", "fg": "#E4E4E6", "fg2": "#A8A8AD", "fg3": "#9A9A9E", "accent": "#CFCFD2", "on_accent": "#0A0A0B", "info": "#A8A8AD"}},
++{"name": "Dmon Void", "mode": "dark", "colors": {"bg0": "#090B0E", "bg1": "#101419", "surface": "#181D24", "elevated": "#222831", "border": "#2A323C", "fg": "#F4F6F8", "fg2": "#A4ADB8", "fg3": "#9AA1AA", "accent": "#B8F53D", "on_accent": "#0B1003", "info": "#79AAFF"}}
++]
 diff --git a/src/test/resources/robolectric.properties b/src/test/resources/robolectric.properties
 new file mode 100644
 index 0000000..f533baa

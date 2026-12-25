@@ -28,7 +28,8 @@ constexpr Capability Features[] = {
     {"notifications", "Phone notifications", "notifications"}, {"media-control", "Control desktop media", "mpriscontrol"},
     {"desktop-volume", "Control desktop volume", "systemvolume"},
     {"phone-media", "Control phone media", "mprisremote"}, {"browse", "Browse phone files", "sftp"},
-    {"messages", "Messages", "sms"}, {"ring", "Find phone", "findmyphone"}, {"find-desktop", "Find desktop", "findthisdevice"}
+    {"messages", "Messages", "sms"}, {"ring", "Find phone", "findmyphone"}, {"find-desktop", "Find desktop", "findthisdevice"},
+    {"theme", "Share theme colours", "dmontheme"}
 };
 
 Reply fail(const QString &error) { return {{}, error}; }
