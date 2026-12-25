@@ -27,7 +27,7 @@ Rectangle {
             Layout.preferredWidth: 42; Layout.preferredHeight: 42
             Layout.alignment: Qt.AlignTop
             radius: 12; color: gate.design.iconSurface
-            DmonIcon { anchors.centerIn: parent; width: 21; height: 21; glyph: gate.glyph; ink: gate.design.accent }
+            DmonIcon { anchors.centerIn: parent; width: 21; height: 21; glyph: gate.glyph; ink: gate.design.accentInk }
         }
         ColumnLayout {
             Layout.fillWidth: true

@@ -38,15 +38,19 @@ ApplicationWindow {
         readonly property color foreground: colors.fg || systemColors.windowText
         readonly property color muted: colors.fg2 || systemColors.placeholderText
         readonly property color accent: colors.accent || systemColors.highlight
-        readonly property color onAccent: colors.on_accent || systemColors.highlightedText
+        readonly property color accentText: colors.on_accent || systemColors.highlightedText
         readonly property color danger: colors.error || systemColors.windowText
         readonly property color hairline: Qt.tint(surface, Qt.alpha(line, 0.58))
         readonly property color iconSurface: Qt.tint(raised, Qt.alpha(accent, 0.065))
         readonly property color selectedSurface: Qt.tint(raised, Qt.alpha(accent, 0.09))
-        readonly property color heroSurface: Qt.tint(raised, Qt.alpha(accent, 0.12))
-        readonly property font font: Qt.font({family: plus.theme.font || Qt.application.font.family, pixelSize: 13})
+        // Dmon publishes separate text shades because a fill accent can be too pale to read on a light theme.
+        readonly property color accentInk: colors.accent_ink || accent
+        readonly property color dangerInk: colors.error_ink || danger
+        readonly property string family: plus.theme.font || ["JetBrainsMono Nerd Font", "JetBrains Mono"]
+            .find(name => Qt.fontFamilies().includes(name)) || Qt.application.font.family
+        readonly property font font: Qt.font({family: family, pixelSize: 13})
         readonly property int spacing: window.width >= 840 ? 16 : 12
-        readonly property int inset: window.width >= 840 ? 24 : 15
+        readonly property int inset: window.width >= 840 ? 28 : 16
         readonly property int radius: 18
         readonly property int transitionMs: 145
     }
@@ -59,7 +63,7 @@ ApplicationWindow {
     palette.mid: design.line
     palette.buttonText: design.foreground
     palette.highlight: design.accent
-    palette.highlightedText: design.onAccent
+    palette.highlightedText: design.accentText
     font: design.font
 
     readonly property alias designTokens: design
@@ -86,6 +90,9 @@ ApplicationWindow {
     property var openFiles: initialFiles
     readonly property var devices: plus.snapshot.devices || []
     readonly property bool managed: plus.snapshot.managed === true
+    readonly property bool sharing: enabled("share")
+    readonly property var deviceHistory: plus.transfers.filter(entry => entry.deviceId === selectedId)
+    readonly property var timeline: view === "Overview" ? buildTimeline() : []
     readonly property bool ready: !!device && device.isPaired && device.isReachable && managed
 
     function enabled(plugin) {
@@ -109,7 +116,7 @@ ApplicationWindow {
         return permitted(key) ? "Refresh" : "Enable"
     }
     function useCapability(key) {
-        if (!device || !device.isPaired) { showView("Discover"); plus.action("discover", "") }
+        if (!device || !device.isPaired) discover()
         else if (permitted(key)) loadView(true)
         else action("permissions", [key, "on"])
     }
@@ -163,13 +170,14 @@ ApplicationWindow {
         view = page
         if (page === "Mirror") plus.mirror.refresh()
         loadView()
+        if (page === "Overview" && commandBox.visible) commandBox.focusInput()
     }
     function loadView(refresh) {
         if (device?.isPaired && managed && view !== "Overview" && view !== "Discover" && !permissionsRefreshing) {
             permissionsRefreshing = true
             plus.action("permissions", selectedId)
         }
-        if ((view === "Overview" || view === "Transfers") && enabled("share")) plus.action("active-transfers", selectedId)
+        if (sharing) plus.action("active-transfers", selectedId)
         if (view === "Transfers" && enabled("share")) plus.action("destination", selectedId)
         if (view === "Media") {
             if (phoneMedia && enabled("mprisremote")) {
@@ -177,7 +185,7 @@ ApplicationWindow {
                 action("media")
             } else if (!phoneMedia) refreshLocal()
         }
-        if (view === "Notifications" && enabled("notifications")) action("notifications")
+        if (enabled("notifications")) plus.action("notifications", selectedId)
         if (view === "Messages" && enabled("sms")) {
             if (refresh || threads.length === 0) fetchThreads()
             else action("sms")
@@ -194,6 +202,150 @@ ApplicationWindow {
         if (entry.isPaired) return entry.isReachable ? "Connected" : "Offline"
         return entry.isReachable ? "Available to pair" : "Unavailable"
     }
+    function notify(text) {
+        failed = false
+        feedback = text
+        feedbackTimer.restart()
+    }
+    function headline() {
+        if (!device) return "Connect your phone."
+        if (device.isPairRequestedByPeer) return device.name + " wants to pair."
+        if (device.isPairRequested) return "Pairing with " + device.name + "."
+        if (!device.isPaired) return device.isReachable ? device.name + " is ready to pair." : device.name + " is unavailable."
+        return device.name + (device.isReachable ? " is connected." : " is offline.")
+    }
+    function subline() {
+        if (!device) return "Open Dmon Plus on your phone and join the same network."
+        if (device.isPairRequestedByPeer || device.isPairRequested) return "Check that both devices show the same code."
+        if (!device.isPaired) return device.isReachable ? "Pair it to share files, notifications and media." : "Open Dmon Plus on it and join the same network."
+        if (!device.isReachable) return "Open Dmon Plus on it and join the same network."
+        const place = (device.activeProviderNames || []).includes("LAN") ? "on your local network" : ""
+        if (device.battery === undefined) return place ? "Connected " + place : "Ready to use"
+        const power = "<b><font color=\"" + design.foreground + "\">" + device.battery + "%" + (device.charging ? " and charging" : " battery") + "</font></b>"
+        return place ? power + ", " + place : power
+    }
+    function command(key, title, glyph, detail, plugin, extra) {
+        let reason = ""
+        let needsPermission = false
+        if (plugin && !ready) reason = device?.isReachable ? "Unavailable" : "Phone is offline"
+        else if (plugin && !supported(plugin)) reason = "Not supported by this phone"
+        else if (plugin && !enabled(plugin)) { reason = "Turn on in Settings"; needsPermission = true }
+        return Object.assign({key: key, title: title, glyph: glyph, detail: reason || detail,
+            available: reason === "", needsPermission: needsPermission}, extra || {})
+    }
+    function commandList() {
+        const list = []
+        if (openFiles.length > 0)
+            list.push(command("opened", openFiles.length === 1 ? "Send this file" : "Send " + openFiles.length + " files", "send",
+                String(openFiles[0]).split("/").pop() + (openFiles.length > 1 ? " and more" : ""), "share", {primary: true}))
+        return list.concat([
+            command("files", "Send files", "send", "Choose files on this PC", "share", {primary: true, keywords: "share upload"}),
+            command("clipboard", "Send clipboard", "clipboard", "Text only", "clipboard", {primary: true, keywords: "copy paste", shortcut: "Ctrl+Shift+V"}),
+            command("browse", "Browse phone", "folder", "Folders you have shared", "sftp", {primary: true, keywords: "files folders", shortcut: "Ctrl+B"}),
+            command("page", "Mirror phone", "mirror", "View only", "", {primary: true, keywords: "screen", shortcut: "Ctrl+M", payload: "Mirror"}),
+            command("ring", "Ring phone", "ring", "Help me find it", "findmyphone", {primary: true, keywords: "find lost", shortcut: "Ctrl+R"}),
+            command("link", "Send link", "link", "Open a web page on the phone", "share", {keywords: "url web"}),
+            command("receive", "Receive files", "receive", "See where files are saved", "", {keywords: "download"}),
+            command("page", "Transfers", "transfer", "Open page", "", {payload: "Transfers", keywords: "history"}),
+            command("page", "Messages", "message", "Open page", "", {payload: "Messages", keywords: "sms text"}),
+            command("page", "Notifications", "bell", "Open page", "", {payload: "Notifications", keywords: "alerts"}),
+            command("page", "Media", "media", "Open page", "", {payload: "Media", keywords: "music play pause"}),
+            command("page", "Device permissions", "lock", "Open Settings", "", {payload: "Settings", keywords: "settings privacy theme"}),
+            command("ping", "Send ping", "ring", "Test the connection", "ping", {keywords: "test"}),
+            command("discover", "Add device", "plus", "Pair another phone", "", {keywords: "pair discover"})
+        ])
+    }
+    function runCommand(entry) {
+        if (entry.needsPermission) { showView("Settings"); return }
+        if (!entry.available) return
+        switch (entry.key) {
+        case "opened": action("send", openFiles); break
+        case "files": files.open(); break
+        case "clipboard": plus.sendClipboard(selectedId); break
+        case "link": if (entry.payload) action("link", [entry.payload]); else link.open(); break
+        case "receive": transferFilter = "Received"; showView("Transfers"); break
+        case "discover": discover(); break
+        case "page": showView(entry.payload); break
+        default: action(entry.key)
+        }
+    }
+    function runShortcut(shortcut) {
+        const entry = commandList().find(item => item.shortcut === shortcut)
+        if (entry) runCommand(entry)
+    }
+    function discover() {
+        showView("Discover")
+        plus.action("discover", "")
+    }
+    function sendDropped(urls) {
+        const list = Array.from(urls)
+        const local = list.filter(url => String(url).startsWith("file:"))
+        if (local.length > 0) plus.sendFiles(selectedId, local)
+        else if (list.length > 0) action("link", [String(list[0])])
+    }
+    function sizeLabel(size) {
+        if (!(size > 0)) return ""
+        if (size >= 1048576) return (size / 1048576).toFixed(1) + " MiB"
+        if (size >= 1024) return (size / 1024).toFixed(1) + " KiB"
+        return size + " B"
+    }
+    function buildTimeline() {
+        const running = activeTransfers.slice(0, 3).map(item => ({
+            running: true, when: "Now", glyph: item.direction === "sent" ? "send" : "receive",
+            title: (item.direction === "sent" ? "Sending " : "Receiving ") + item.name,
+            detail: item.progress === undefined ? "" : Math.round(item.progress * 100) + "%",
+            progress: item.progress, button: "Cancel batch", key: "cancel", payload: item.id}))
+        const past = []
+        const apps = {}
+        for (const item of messages) {
+            const name = item.appName || "Phone"
+            const group = apps[name] || (apps[name] = {count: 0, time: 0, title: ""})
+            group.count++
+            if (group.count === 1 || Number(item.time) > group.time) {
+                group.time = Number(item.time) || 0
+                group.title = item.title || ""
+            }
+        }
+        for (const name in apps) {
+            const group = apps[name]
+            past.push({time: group.time || Date.now(), known: group.time > 0, glyph: "bell", title: name,
+                detail: !appearance.hideNotificationContent && group.count === 1 && group.title ? group.title
+                    : group.count + (group.count === 1 ? " new notification" : " new notifications"),
+                button: "Show", key: "notifications"})
+        }
+        for (const item of deviceHistory) {
+            const sent = item.direction === "sent"
+            const size = sizeLabel(item.bytes)
+            const failure = item.state !== "done"
+            const word = !failure ? (sent ? "sent" : "saved") : item.state === "cancelled" ? "cancelled"
+                : ({destination: "could not be saved", filename: "name rejected"})[item.reason] || "interrupted"
+            past.push({time: Date.parse(item.at) || 0, known: !!item.at, failed: item.state === "error",
+                glyph: failure ? "close" : sent ? "send" : "receive", title: item.name || "File",
+                detail: word + (!failure && size ? ", " + size : ""),
+                button: !sharing ? "" : sent ? (failure ? "Choose again" : "") : failure ? "" : "Open folder",
+                key: sent ? "choose" : "folder"})
+        }
+        past.sort((left, right) => right.time - left.time)
+        const today = new Date().toDateString()
+        const recent = past.filter(item => new Date(item.time).toDateString() === today)
+        const shown = (recent.length || running.length ? recent : past).slice(0, 8)
+        for (const item of shown) {
+            const date = new Date(item.time)
+            item.when = !item.known ? "" : Qt.formatDateTime(date, date.toDateString() === today ? "HH:mm" : "d MMM")
+        }
+        return running.concat(shown)
+    }
+    readonly property bool timelineIsToday: activeTransfers.length > 0 || messages.length > 0
+        || deviceHistory.some(entry => new Date(entry.at).toDateString() === new Date().toDateString())
+    function runActivity(entry) {
+        switch (entry.key) {
+        case "cancel": action("cancel-transfer", [entry.payload]); break
+        case "notifications": showView("Notifications"); break
+        case "choose": files.open(); break
+        case "folder": action("open-destination"); break
+        }
+    }
+    Timer { id: feedbackTimer; interval: 7000; onTriggered: if (!window.failed) window.feedback = "" }
     Connections {
         target: plus
         function onDevicesChanged() {
@@ -210,14 +362,14 @@ ApplicationWindow {
             if (window.ready !== wasReady || (window.device?.loaded || []).join(",") !== wasLoaded) window.loadView()
         }
         function onNotificationsChanged() {
-            if (window.view === "Notifications" && window.enabled("notifications")) plus.action("notifications", window.selectedId)
+            if (window.enabled("notifications")) plus.action("notifications", window.selectedId)
         }
         function onMediaChanged() {
             if (window.view === "Media" && window.phoneMedia && window.enabled("mprisremote")) plus.action("media", window.selectedId)
         }
         function onDesktopMediaChanged() { if (window.view === "Media" && !window.phoneMedia) window.refreshLocal() }
         function onActiveTransfersChanged() {
-            if ((window.view === "Transfers" || window.view === "Overview") && window.enabled("share")) plus.action("active-transfers", window.selectedId)
+            if (window.sharing) plus.action("active-transfers", window.selectedId)
         }
         function onSmsChanged() {
             if (window.view === "Messages" && window.enabled("sms")) {
@@ -228,13 +380,13 @@ ApplicationWindow {
         function onActivity(verb, id, payload, error) {
             if (id.length && id !== window.selectedId) return
             if (verb === "permissions") window.permissionsRefreshing = false
-            window.failed = error.length > 0
-            if (window.failed) {
+            if (error.length > 0) {
+                window.failed = true
                 window.feedback = error
                 return
             }
             if (verb === "permissions") {
-                if (Array.isArray(payload)) window.permissions = payload
+                if (payload?.length !== undefined) window.permissions = payload
                 else window.loadView(true)
             } else if (verb === "notifications") {
                 window.messages = payload || []
@@ -251,7 +403,7 @@ ApplicationWindow {
                 window.threadMessages = (payload || []).filter(item => item.thread === window.selectedThread)
             } else if (verb === "sms-send") {
                 window.draftText = ""
-                window.feedback = "SMS submitted to your phone."
+                window.notify("SMS submitted to your phone.")
             } else if (verb === "cancel-transfer") {
                 window.action("active-transfers")
             } else if (verb === "fingerprint") {
@@ -259,18 +411,18 @@ ApplicationWindow {
                 details.open()
             } else if (verb === "send") {
                 window.openFiles = []
-                window.feedback = payload.submitted + " file(s) submitted to the device."
+                window.notify(payload.submitted + " file(s) submitted to the device.")
             } else if (verb === "dismiss" || verb === "reply") {
                 window.action("notifications")
             } else if (verb === "accept" || verb === "unpair" || verb === "reject") {
                 window.permissions = []
                 window.messages = []
             } else if (verb === "ping" || verb === "ring" || verb === "clipboard" || verb === "link") {
-                window.feedback = "Request sent."
+                window.notify("Request sent.")
             } else if (verb === "destination") {
                 if (typeof payload === "string") window.receiveDirectory = payload
                 else {
-                    window.feedback = "Download folder saved."
+                    window.notify("Download folder saved.")
                     if (window.view === "Transfers") plus.action("destination", window.selectedId)
                 }
             }
@@ -310,131 +462,125 @@ ApplicationWindow {
         }
     }
 
-    header: Rectangle {
-        color: design.background
-        height: 66
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: design.inset
-            anchors.rightMargin: design.inset
-            spacing: 11
-            Image { source: "qrc:/branding/dmon-plus.svg"; Layout.preferredWidth: 33; Layout.preferredHeight: 33 }
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+        Rectangle {
+            id: sidebar
+            Layout.fillHeight: true
+            Layout.preferredWidth: window.width >= 840 ? 236 : 208
+            color: design.sidebar
+            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: design.hairline }
             ColumnLayout {
-                spacing: 1
-                Label { text: "Dmon Plus"; font.pixelSize: 19; font.weight: Font.DemiBold; color: design.foreground }
-                Label { text: "Beyond your desktop."; color: design.muted; font.pixelSize: 11 }
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 4
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 48
+                    RowLayout {
+                        anchors.left: parent.left; anchors.top: parent.top; anchors.leftMargin: 6; anchors.topMargin: 2
+                        spacing: 10
+                        Image { source: "qrc:/branding/dmon-plus.svg"; sourceSize: Qt.size(60, 60); Layout.preferredWidth: 30; Layout.preferredHeight: 30 }
+                        Label { text: "Dmon Plus"; font.pixelSize: 15; font.bold: true }
+                    }
+                    DragHandler { target: null; onActiveChanged: if (active) window.startSystemMove() }
+                }
+                ScrollView {
+                    id: navigation
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    contentWidth: availableWidth
+                    clip: true
+                    ColumnLayout {
+                        width: navigation.availableWidth
+                        spacing: 4
+                        Repeater {
+                            model: window.devices
+                            delegate: DmonButton {
+                                required property var modelData
+                                design: window.designTokens
+                                Layout.fillWidth: true
+                                variant: "device"
+                                selected: window.selectedId === modelData.id && window.view !== "Discover"
+                                online: modelData.isPaired && modelData.isReachable
+                                alignLeft: true
+                                glyph: ["phone", "tablet"].includes(modelData.type) ? modelData.type : "desktop"
+                                text: modelData.name
+                                detail: window.statusOf(modelData)
+                                badge: modelData.battery === undefined ? "" : modelData.battery + "%"
+                                onClicked: window.selectDevice(modelData.id)
+                            }
+                        }
+                        DmonButton {
+                            design: window.designTokens; Layout.fillWidth: true; alignLeft: true; variant: "nav"; glyph: "plus"
+                            text: "Add device"; selected: window.view === "Discover"
+                            onClicked: window.discover()
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 8; Layout.bottomMargin: 8; Layout.leftMargin: 6; Layout.rightMargin: 6
+                            implicitHeight: 1
+                            color: design.hairline
+                        }
+                        Repeater {
+                            model: [{label:"Overview", glyph:"overview"}, {label:"Transfers", glyph:"transfer"},
+                                {label:"Messages", glyph:"message"}, {label:"Notifications", glyph:"bell"},
+                                {label:"Media", glyph:"media"}, {label:"Mirror", glyph:"mirror"}, {label:"Settings", glyph:"settings"}]
+                            delegate: DmonButton {
+                                required property var modelData
+                                design: window.designTokens
+                                Layout.fillWidth: true
+                                alignLeft: true
+                                variant: "nav"
+                                selected: window.view === modelData.label
+                                glyph: modelData.glyph
+                                text: modelData.label
+                                badge: {
+                                    if (modelData.label === "Notifications" && window.messages.length) return String(window.messages.length)
+                                    if (modelData.label !== "Transfers" || !window.activeTransfers.length) return ""
+                                    const progress = window.activeTransfers[0].progress
+                                    return progress === undefined ? "Active" : Math.round(progress * 100) + "%"
+                                }
+                                onClicked: window.showView(modelData.label)
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.leftMargin: 8
+                    Layout.topMargin: 6
+                    spacing: 8
+                    DmonIcon { glyph: "lock"; ink: design.muted; Layout.preferredWidth: 15; Layout.preferredHeight: 15 }
+                    Label { text: "Local connections only"; color: design.muted; font.pixelSize: window.width >= 840 ? 12 : 11; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
             }
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                DragHandler { target: null; onActiveChanged: if (active) window.startSystemMove() }
-                TapHandler { onDoubleTapped: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
-            }
-            RowLayout {
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+        Item {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 48
+            DragHandler { target: null; onActiveChanged: if (active) window.startSystemMove() }
+            TapHandler { onDoubleTapped: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
+            Row {
+                anchors.right: parent.right; anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
                 DmonButton { design: window.designTokens; text: "Minimize"; glyph: "minimize"; variant: "icon"; onClicked: window.showMinimized() }
                 DmonButton { design: window.designTokens; text: window.visibility === Window.Maximized ? "Restore" : "Maximize"; glyph: "maximize"; variant: "icon"; onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
                 DmonButton { design: window.designTokens; text: "Close"; glyph: "close"; variant: "icon"; onClicked: window.close() }
             }
         }
-        Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: design.hairline }
-    }
-
-    footer: RowLayout {
-        height: 34
-        DmonIcon { glyph: "lock"; ink: design.muted; Layout.leftMargin: design.inset; Layout.preferredWidth: 13; Layout.preferredHeight: 13 }
-        Label { text: "Local connections"; color: design.muted; font.pixelSize: 11 }
-        Item { Layout.fillWidth: true }
-        Label { Layout.rightMargin: design.inset; text: plus.snapshot.name || ""; color: design.muted; font.pixelSize: 11; textFormat: Text.PlainText }
-    }
-
-    RowLayout {
-        anchors.fill: parent
-        anchors.topMargin: design.inset
-        anchors.leftMargin: design.inset
-        anchors.rightMargin: design.inset
-        spacing: design.spacing
-        Rectangle {
-            Layout.fillHeight: true
-            Layout.preferredWidth: window.width >= 840 ? 210 : 170
-            radius: design.radius
-            color: design.sidebar
-            border.width: 1
-            border.color: design.hairline
-            ScrollView {
-                id: sidebar
-                anchors.fill: parent
-                anchors.margins: 10
-                contentWidth: availableWidth
-                clip: true
-                ColumnLayout {
-                    width: sidebar.availableWidth
-                    spacing: 5
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.leftMargin: 5
-                        Label { text: "Devices"; Layout.fillWidth: true; color: design.foreground; font.pixelSize: 13; font.weight: Font.DemiBold }
-                        DmonButton {
-                            design: window.designTokens; variant: "icon"; glyph: "plus"; text: "Pair device"
-                            visible: window.devices.length > 0
-                            selected: window.view === "Discover"
-                            onClicked: { window.showView("Discover"); plus.action("discover", "") }
-                        }
-                    }
-                    Repeater {
-                        model: window.devices
-                        delegate: DmonButton {
-                            required property var modelData
-                            design: window.designTokens
-                            Layout.fillWidth: true
-                            variant: "device"
-                            selected: window.selectedId === modelData.id && window.view !== "Discover"
-                            alignLeft: true
-                            glyph: ["phone", "tablet"].includes(modelData.type) ? "phone" : "desktop"
-                            text: modelData.name
-                            detail: window.statusOf(modelData)
-                            onClicked: window.selectDevice(modelData.id)
-                        }
-                    }
-                    DmonButton {
-                        visible: window.devices.length === 0
-                        design: window.designTokens; Layout.fillWidth: true; alignLeft: true; variant: "outline"; glyph: "plus"
-                        text: "Pair device"; selected: window.view === "Discover"
-                        onClicked: { window.showView("Discover"); plus.action("discover", "") }
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.topMargin: 10
-                        Layout.bottomMargin: 11
-                        Layout.leftMargin: 5
-                        Layout.rightMargin: 5
-                        implicitHeight: 1
-                        color: design.hairline
-                    }
-                    Repeater {
-                        model: [{label:"Overview", glyph:"overview"}, {label:"Transfers", glyph:"transfer"},
-                            {label:"Messages", glyph:"message"}, {label:"Notifications", glyph:"bell"},
-                            {label:"Media", glyph:"media"}, {label:"Mirror", glyph:"mirror"}, {label:"Settings", glyph:"settings"}]
-                        delegate: DmonButton {
-                            required property var modelData
-                            design: window.designTokens
-                            Layout.fillWidth: true
-                            alignLeft: true
-                            variant: "nav"
-                            selected: window.view === modelData.label
-                            glyph: modelData.glyph
-                            text: modelData.label
-                            onClicked: window.showView(modelData.label)
-                        }
-                    }
-                }
-            }
-        }
-
         ScrollView {
             id: content
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.leftMargin: design.inset
+            Layout.rightMargin: design.inset
             contentWidth: availableWidth
             clip: true
             ColumnLayout {
@@ -444,7 +590,7 @@ ApplicationWindow {
                 Label {
                     Layout.fillWidth: true
                     visible: String(plus.snapshot.error || "").length > 0
-                    color: design.danger
+                    color: design.dangerInk
                     text: plus.snapshot.error || ""
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
@@ -456,180 +602,116 @@ ApplicationWindow {
                     text: "Stock KDE Connect is running. Start the Dmon Plus backend to enable pairing and sharing."
                     wrapMode: Text.Wrap
                 }
-                Label {
-                    Layout.fillWidth: true
-                    visible: window.feedback.length > 0
-                    color: window.failed ? design.danger : design.accent
-                    text: window.feedback
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    Accessible.role: Accessible.AlertMessage
-                }
-                Rectangle {
-                    id: deviceSummary
+                ColumnLayout {
                     visible: window.view === "Overview"
                     Layout.fillWidth: true
-                    implicitHeight: Math.max(deviceArt.implicitHeight + heroInset * 2, summary.implicitHeight + heroInset * 2)
-                    readonly property int heroInset: width >= 560 ? 25 : 17
-                    radius: design.radius + 2
-                    border.width: 1
-                    border.color: design.hairline
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: design.surface }
-                        GradientStop { position: 0.62; color: design.surface }
-                        GradientStop { position: 1; color: design.heroSurface }
+                    Layout.bottomMargin: 16
+                    spacing: 0
+                    Label {
+                        Layout.fillWidth: true
+                        text: window.headline()
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.pixelSize: content.width >= 560 ? 28 : 22
+                        font.weight: Font.Bold
+                        font.letterSpacing: -0.6
+                        Accessible.role: Accessible.Heading
                     }
                     RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: deviceSummary.heroInset
-                        spacing: 11
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        spacing: 8
+                        DmonIcon {
+                            visible: window.ready && window.device.battery !== undefined
+                            glyph: "battery"; ink: design.accentInk
+                            Layout.preferredWidth: 19; Layout.preferredHeight: 19
+                        }
+                        Label { Layout.fillWidth: true; text: window.subline(); textFormat: Text.StyledText; wrapMode: Text.Wrap; color: design.muted; font.pixelSize: 14 }
+                    }
+                    Rectangle {
+                        visible: !window.device?.isPaired
+                        Layout.fillWidth: true
+                        Layout.topMargin: 20
+                        implicitHeight: pairing.implicitHeight + 40
+                        radius: design.radius
+                        color: design.surface
+                        border.width: 1.65
+                        border.color: design.accentInk
                         ColumnLayout {
-                            id: summary
-                            Layout.fillWidth: true
-                            spacing: 7
-                            Label {
-                                Layout.fillWidth: true
-                                text: window.device?.name || "Connect your phone"
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                font.weight: Font.DemiBold
-                                font.pixelSize: deviceSummary.width >= 560 ? 34 : 25
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                visible: !window.device?.isPaired
-                                text: window.device ? window.statusOf(window.device)
-                                    : "Open Dmon Plus on your phone and join the same network."
-                                wrapMode: Text.Wrap
-                                color: design.muted
+                            id: pairing
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 20
+                            spacing: 14
+                            ColumnLayout {
+                                visible: !!window.device?.verificationKey && !!(window.device.isPairRequested || window.device.isPairRequestedByPeer)
+                                spacing: 2
+                                Label { text: "Verification code"; color: design.muted; font.pixelSize: 12 }
+                                Label { text: window.device?.verificationKey || ""; textFormat: Text.PlainText; font.pixelSize: 28; font.bold: true; font.letterSpacing: 2; color: design.accentInk }
                             }
                             Flow {
                                 Layout.fillWidth: true
-                                visible: window.device?.isPaired === true
-                                spacing: 6
-                                StatusBadge {
-                                    glyph: window.device?.isReachable ? "checkCircle" : "phone"
-                                    label: window.device?.isReachable ? "Connected" : "Offline"
-                                    emphasized: window.device?.isReachable === true
-                                }
-                                StatusBadge {
-                                    visible: window.device?.battery !== undefined
-                                    glyph: "battery"
-                                    label: visible ? window.device.battery + "%" + (window.device.charging ? " · Charging" : "") : ""
-                                }
-                                StatusBadge {
-                                    visible: !!window.device?.isReachable && (window.device.activeProviderNames || []).includes("LAN")
-                                    glyph: "network"
-                                    label: "Local network"
-                                }
-                            }
-                            DmonButton {
-                                design: window.designTokens
-                                visible: window.device?.isPaired === true
-                                Layout.topMargin: 5
-                                text: "Device permissions"
-                                glyph: "lock"
-                                variant: "outline"
-                                onClicked: window.showView("Settings")
-                            }
-                            Label {
-                                visible: !!window.device && !!window.device.verificationKey && (window.device.isPairRequested || window.device.isPairRequestedByPeer)
-                                text: visible ? "Compare on both devices   " + window.device.verificationKey : ""
-                                color: design.accent
-                                font.bold: true
-                            }
-                            RowLayout {
-                                visible: !window.device || !window.device.isPaired
+                                spacing: 8
                                 DmonButton {
                                     design: window.designTokens; prominent: true
-                                    visible: !window.device || window.device?.isPairRequested !== true || window.device?.isPairRequestedByPeer === true
+                                    visible: !window.device || window.device.isPairRequested !== true || window.device.isPairRequestedByPeer === true
                                     enabled: !window.device || (window.managed && window.device.isReachable && (!window.device.isPairRequestedByPeer || !!window.device.verificationKey))
-                                    text: !window.device ? "Discover devices" : window.device.isPairRequestedByPeer ? "Codes match · Accept" : "Request pairing"
+                                    glyph: !window.device ? "plus" : window.device.isPairRequestedByPeer ? "check" : "link"
+                                    text: !window.device ? "Find devices" : window.device.isPairRequestedByPeer ? "Codes match, accept" : "Request pairing"
                                     onClicked: {
-                                        if (!window.device) { window.showView("Discover"); plus.action("discover", "") }
+                                        if (!window.device) window.discover()
                                         else if (window.device.isPairRequestedByPeer) window.action("accept", [window.device.verificationKey])
                                         else window.action("pair")
                                     }
                                 }
-                                DmonButton { design: window.designTokens; visible: window.device?.isPairRequested || window.device?.isPairRequestedByPeer || false; text: "Cancel"; onClicked: window.action("reject") }
+                                DmonButton { design: window.designTokens; variant: "outline"; visible: !!(window.device?.isPairRequested || window.device?.isPairRequestedByPeer); text: "Cancel"; onClicked: window.action("reject") }
                             }
                         }
-                        DeviceArtwork {
-                            id: deviceArt
-                            design: window.designTokens
-                            Layout.preferredWidth: deviceSummary.width >= 560 ? 188 : 105
-                            desktopDevice: !!window.device && !["phone", "tablet"].includes(window.device.type)
-                            connected: window.device?.isReachable === true && window.device?.isPaired === true
-                        }
                     }
-                }
-
-                Label {
-                    visible: window.view === "Overview" && window.device?.isPaired === true
-                    text: "Quick actions"
-                    font.pixelSize: 17
-                    font.weight: Font.DemiBold
-                    Layout.topMargin: 3
-                }
-                GridLayout {
-                    visible: window.view === "Overview" && window.device?.isPaired === true
-                    Layout.fillWidth: true
-                    columns: width >= 560 ? 3 : 2
-                    rowSpacing: 9
-                    columnSpacing: 9
+                    CommandBox {
+                        id: commandBox
+                        visible: window.device?.isPaired === true
+                        Layout.fillWidth: true
+                        Layout.topMargin: 20
+                        design: window.designTokens
+                        deviceName: window.device?.name || ""
+                        dropActive: windowDrop.containsDrag
+                        commands: visible ? window.commandList() : []
+                        onTriggered: command => window.runCommand(command)
+                        onVisibleChanged: if (visible && !window.activeFocusControl) focusInput()
+                    }
+                    RowLayout {
+                        visible: window.device?.isPaired === true
+                        Layout.fillWidth: true
+                        Layout.topMargin: 22
+                        Layout.bottomMargin: 6
+                        Label { text: window.timelineIsToday || !window.timeline.length ? "Today" : "Recent"; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true; Accessible.role: Accessible.Heading }
+                        Label { visible: window.enabled("notifications") && appearance.hideNotificationContent; text: "Notification text is hidden"; color: design.muted; font.pixelSize: 12 }
+                    }
+                    Label {
+                        visible: window.device?.isPaired === true && window.timeline.length === 0
+                        Layout.fillWidth: true
+                        text: "Files you send and receive will show up here."
+                        color: design.muted
+                        wrapMode: Text.Wrap
+                    }
                     Repeater {
-                        model: [
-                            {name:"Send files", glyph:"send", plugin:"share", verb:"files"},
-                            {name:"Clipboard", glyph:"clipboard", plugin:"clipboard", verb:"clipboard"},
-                            {name:"Find phone", glyph:"ring", plugin:"findmyphone", verb:"ring"},
-                            {name:"Notifications", glyph:"bell", plugin:"", verb:"Notifications"},
-                            {name:"Receive files", glyph:"receive", plugin:"", verb:"receive"},
-                            {name:"Media control", glyph:"media", plugin:"", verb:"Media"},
-                            {name:"Messages", glyph:"message", plugin:"", verb:"Messages"},
-                            {name:"Browse files", glyph:"folder", plugin:"sftp", verb:"browse"},
-                            {name:"Mirror phone", glyph:"mirror", plugin:"", verb:"Mirror"}
-                        ]
-                        delegate: DmonButton {
+                        model: window.device?.isPaired ? window.timeline : []
+                        delegate: ActivityRow {
                             required property var modelData
+                            required property int index
                             design: window.designTokens
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            variant: "tile"
-                            enabled: !modelData.plugin || (window.ready && window.supported(modelData.plugin))
-                            needsPermission: enabled && !!modelData.plugin && !window.enabled(modelData.plugin)
-                            detail: needsPermission ? "Enable in Settings" : ""
-                            glyph: modelData.glyph
-                            text: modelData.name
-                            onClicked: {
-                                if (needsPermission) {
-                                    window.showView("Settings")
-                                    return
-                                }
-                                switch (modelData.verb) {
-                                case "files": files.open(); break
-                                case "clipboard": plus.sendClipboard(window.selectedId); break
-                                case "receive": window.transferFilter = "Received"; window.showView("Transfers"); break
-                                case "Notifications": case "Media": case "Messages": case "Mirror": window.showView(modelData.verb); break
-                                default: window.action(modelData.verb)
-                                }
-                            }
+                            entry: modelData
+                            last: index === window.timeline.length - 1
+                            onActivated: window.runActivity(modelData)
                         }
                     }
-                }
-                DmonButton {
-                    design: window.designTokens
-                    visible: window.view === "Overview" && window.openFiles.length > 0
-                    enabled: window.enabled("share")
-                    text: "Send " + window.openFiles.length + " selected file(s) to " + (window.device?.name || "a device")
-                    onClicked: window.action("send", window.openFiles)
                 }
                 ColumnLayout {
                     visible: window.view === "Transfers"
                     Layout.fillWidth: true
+                    spacing: 12
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "Transfers"; font.pixelSize: 28; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        Label { text: "Transfers"; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.6; Layout.fillWidth: true }
                         DmonButton { design: window.designTokens; text: "Send link"; glyph: "link"; enabled: window.enabled("share"); onClicked: link.open() }
                         DmonButton { design: window.designTokens; text: "Send files"; glyph: "send"; prominent: true; enabled: window.enabled("share"); onClicked: files.open() }
                     }
@@ -693,42 +775,28 @@ ApplicationWindow {
                 }
                 Rectangle {
                     id: historyCard
-                    visible: window.view === "Transfers" || (window.view === "Overview" && window.device?.isPaired === true)
+                    visible: window.view === "Transfers"
                     Layout.fillWidth: true
                     implicitHeight: Math.max(122, history.implicitHeight + 24)
-                    color: dropArea.containsDrag ? design.raised : design.surface
+                    color: design.surface
                     radius: design.radius
                     border.width: 1
-                    border.color: dropArea.containsDrag ? design.accent : design.hairline
-                    readonly property var deviceHistory: plus.transfers.filter(entry => entry.deviceId === window.selectedId)
-                    readonly property var records: window.view === "Transfers"
-                        ? deviceHistory.filter(entry => window.transferFilter === "All" || entry.direction === window.transferFilter.toLowerCase())
-                        : deviceHistory.slice(0, 2)
-                    readonly property var currentJobs: window.view === "Transfers"
-                        ? window.activeTransfers.filter(entry => window.transferFilter === "All" || entry.direction === window.transferFilter.toLowerCase())
-                        : window.activeTransfers.slice(0, 2)
-                    DropArea {
-                        id: dropArea
-                        anchors.fill: parent
-                        enabled: window.enabled("share")
-                        onDropped: drop => { if (drop.hasUrls) { plus.sendFiles(window.selectedId, drop.urls); drop.acceptProposedAction() } }
-                    }
+                    border.color: design.hairline
+                    readonly property var records: window.deviceHistory.filter(entry => window.transferFilter === "All" || entry.direction === window.transferFilter.toLowerCase())
+                    readonly property var currentJobs: window.activeTransfers.filter(entry => window.transferFilter === "All" || entry.direction === window.transferFilter.toLowerCase())
                     ColumnLayout {
                         id: history
                         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12
                         spacing: 8
                         RowLayout {
                             Layout.fillWidth: true
-                            DmonIcon { glyph: "transfer"; ink: design.accent; Layout.preferredWidth: 15; Layout.preferredHeight: 15 }
-                            Label { text: window.view === "Transfers" ? "Transfer activity" : "Recent transfers"; font.pixelSize: 15; font.bold: true }
-                            Item { Layout.fillWidth: true }
-                            DmonButton { design: window.designTokens; visible: window.view !== "Transfers"; variant: "quiet"; text: "View all"; onClicked: window.showView("Transfers") }
+                            DmonIcon { glyph: "transfer"; ink: design.accentInk; Layout.preferredWidth: 15; Layout.preferredHeight: 15 }
+                            Label { text: "Transfer activity"; font.pixelSize: 15; font.bold: true }
                         }
                         Label {
                             visible: historyCard.records.length === 0 && historyCard.currentJobs.length === 0
-                            text: dropArea.containsDrag ? "Drop to send these files"
-                                : window.view === "Transfers" && window.transferFilter === "Received" ? "No files received from this device yet."
-                                : window.enabled("share") ? "Drop files here to send them to your phone." : "No transfers yet"
+                            text: window.transferFilter === "Received" ? "No files received from this device yet."
+                                : window.enabled("share") ? "Drop files anywhere in this window to send them." : "No transfers yet"
                             color: design.muted
                             Layout.topMargin: 10
                         }
@@ -744,7 +812,7 @@ ApplicationWindow {
                             model: historyCard.records
                             delegate: TransferRow {
                                 required property var modelData
-                                design: window.designTokens; transfer: modelData; detailed: window.view === "Transfers"
+                                design: window.designTokens; transfer: modelData; detailed: true
                             }
                         }
                     }
@@ -753,8 +821,9 @@ ApplicationWindow {
                 ColumnLayout {
                     visible: window.view === "Discover"
                     Layout.fillWidth: true
-                    Label { text: "Discover devices"; font.pixelSize: 28; font.weight: Font.DemiBold }
-                    Label { Layout.fillWidth: true; text: "Choose a device in the sidebar or add an address on your network."; color: design.muted; wrapMode: Text.Wrap }
+                    spacing: 12
+                    Label { text: "Discover devices"; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.6 }
+                    Label { Layout.fillWidth: true; text: "Choose a device in the sidebar or add an address on your network." + (plus.snapshot.name ? " This PC appears as " + plus.snapshot.name + "." : ""); color: design.muted; wrapMode: Text.Wrap }
                     RowLayout {
                         DmonField { id: address; design: window.designTokens; Layout.fillWidth: true; placeholderText: "Device IP address"; onAccepted: plus.action("address", "", [text.trim()]) }
                         DmonButton { design: window.designTokens; text: "Add address"; enabled: address.text.trim().length > 0; onClicked: plus.action("address", "", [address.text.trim()]) }
@@ -764,9 +833,10 @@ ApplicationWindow {
                 ColumnLayout {
                     visible: window.view === "Messages"
                     Layout.fillWidth: true
+                    spacing: 12
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "Messages"; font.pixelSize: 28; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        Label { text: "Messages"; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.6; Layout.fillWidth: true }
                         DmonButton { design: window.designTokens; enabled: window.enabled("sms"); text: "Refresh"; glyph: "transfer"; onClicked: window.fetchThreads() }
                         DmonButton { design: window.designTokens; prominent: true; enabled: window.enabled("sms"); text: "New SMS"; glyph: "plus"; onClicked: newSms.open() }
                     }
@@ -852,9 +922,10 @@ ApplicationWindow {
                 ColumnLayout {
                     visible: window.view === "Notifications"
                     Layout.fillWidth: true
+                    spacing: 12
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "Notifications"; font.pixelSize: 28; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        Label { text: "Notifications"; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.6; Layout.fillWidth: true }
                         DmonButton { design: window.designTokens; text: "Refresh"; glyph: "transfer"; enabled: window.enabled("notifications"); onClicked: window.action("notifications") }
                     }
                     FeatureGate {
@@ -864,7 +935,7 @@ ApplicationWindow {
                         buttonText: window.gateButton("notifications", "notifications")
                         onActivated: window.useCapability("notifications")
                     }
-                    CheckBox { visible: window.enabled("notifications"); checked: appearance.hideNotificationContent; text: "Hide notification contents"; onToggled: appearance.hideNotificationContent = checked }
+                    DmonSwitch { design: window.designTokens; Layout.fillWidth: true; visible: window.enabled("notifications"); checked: appearance.hideNotificationContent; text: "Hide notification contents"; onToggled: appearance.hideNotificationContent = checked }
                     FeatureGate {
                         visible: window.enabled("notifications") && window.messages.length === 0
                         design: window.designTokens; glyph: "bell"; heading: "No active notifications"
@@ -902,7 +973,8 @@ ApplicationWindow {
                     readonly property var state: window.phoneMedia ? window.player : window.localPlayer
                     visible: window.view === "Media"
                     Layout.fillWidth: true
-                    Label { text: "Media"; font.pixelSize: 28; font.weight: Font.DemiBold }
+                    spacing: 12
+                    Label { text: "Media"; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.6 }
                     RowLayout {
                         DmonButton { design: window.designTokens; variant: "outline"; glyph: "desktop"; text: "This desktop"; selected: !window.phoneMedia; onClicked: { window.phoneMedia = false; window.refreshLocal() } }
                         DmonButton { design: window.designTokens; variant: "outline"; glyph: "phone"; text: "Phone"; selected: window.phoneMedia; onClicked: { window.phoneMedia = true; window.loadView(true) } }
@@ -921,7 +993,8 @@ ApplicationWindow {
                         design: window.designTokens; glyph: "media"; heading: "No media players found"
                         description: window.phoneMedia ? "Start playback on the phone and allow media access in the companion app." : "Start playback in a desktop app that exposes MPRIS controls."
                     }
-                    ComboBox {
+                    DmonPicker {
+                        design: window.designTokens
                         visible: model.length > 0
                         Layout.fillWidth: true
                         model: window.phoneMedia ? (window.player.playerList || []) : (window.localPlayer.players || []).map(entry => entry.name)
@@ -945,13 +1018,13 @@ ApplicationWindow {
                                 Rectangle {
                                     Layout.preferredWidth: 64; Layout.preferredHeight: 64; radius: 10; color: design.raised; clip: true
                                     Image { id: coverArt; anchors.fill: parent; source: mediaPage.state.art || ""; sourceSize: Qt.size(128, 128); fillMode: Image.PreserveAspectCrop; asynchronous: true }
-                                    DmonIcon { visible: coverArt.status !== Image.Ready; anchors.centerIn: parent; width: 25; height: 25; ink: design.accent; glyph: "media" }
+                                    DmonIcon { visible: coverArt.status !== Image.Ready; anchors.centerIn: parent; width: 25; height: 25; ink: design.accentInk; glyph: "media" }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     Label { Layout.fillWidth: true; text: mediaPage.state.title || "No track information"; textFormat: Text.PlainText; wrapMode: Text.Wrap; font.pixelSize: 17; font.bold: true }
                                     Label { Layout.fillWidth: true; visible: text !== ""; text: [mediaPage.state.artist, mediaPage.state.album].filter(value => !!value).join(" · "); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: design.muted }
-                                    Label { text: mediaPage.state.isPlaying ? "Playing" : "Idle or paused"; color: design.accent; font.pixelSize: 11 }
+                                    Label { text: mediaPage.state.isPlaying ? "Playing" : "Idle or paused"; color: design.accentInk; font.pixelSize: 11 }
                                 }
                             }
                             RowLayout {
@@ -959,7 +1032,8 @@ ApplicationWindow {
                                 DmonButton { design: window.designTokens; prominent: true; text: mediaPage.state.isPlaying ? "Pause" : "Play"; enabled: window.phoneMedia || (mediaPage.state.isPlaying ? !!mediaPage.state.canPause : !!mediaPage.state.canPlay); onClicked: mediaPage.command(text) }
                                 DmonButton { design: window.designTokens; text: "Next"; enabled: window.phoneMedia || !!mediaPage.state.canNext; onClicked: mediaPage.command("Next") }
                             }
-                            Slider {
+                            DmonSlider {
+                                design: window.designTokens
                                 visible: mediaPage.state.canSeek === true && (mediaPage.state.length || 0) > 0
                                 Layout.fillWidth: true; from: 0; to: mediaPage.state.length || 1; value: mediaPage.state.position || 0
                                 Accessible.name: "Playback position"
@@ -968,7 +1042,8 @@ ApplicationWindow {
                             RowLayout {
                                 visible: mediaPage.state.canVolume === true
                                 Label { text: "Volume" }
-                                Slider {
+                                DmonSlider {
+                                    design: window.designTokens
                                     Layout.fillWidth: true; from: 0; to: 100; value: mediaPage.state.volume || 0
                                     Accessible.name: "Volume"
                                     onPressedChanged: if (!pressed && visible) mediaPage.command("volume", Math.round(value).toString())
@@ -990,9 +1065,10 @@ ApplicationWindow {
                 ColumnLayout {
                     visible: window.view === "Mirror"
                     Layout.fillWidth: true
+                    spacing: 12
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "Phone mirroring"; Layout.fillWidth: true; font.pixelSize: 28; font.weight: Font.DemiBold }
+                        Label { text: "Phone mirroring"; Layout.fillWidth: true; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.6 }
                         DmonButton {
                             design: window.designTokens
                             text: plus.mirror?.running ? "Stop mirror" : "Refresh"
@@ -1035,7 +1111,8 @@ ApplicationWindow {
                 ColumnLayout {
                     visible: window.view === "Settings"
                     Layout.fillWidth: true
-                    Label { text: "Settings"; font.pixelSize: 28; font.weight: Font.DemiBold }
+                    spacing: 12
+                    Label { text: "Settings"; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.6 }
                     Rectangle {
                         Layout.fillWidth: true; implicitHeight: appearanceSettings.implicitHeight + 28; radius: design.radius; color: design.surface
                         border.width: 1; border.color: design.hairline
@@ -1043,8 +1120,8 @@ ApplicationWindow {
                             id: appearanceSettings
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 14
                             Label { text: "Appearance"; font.bold: true; font.pixelSize: 15 }
-                            CheckBox { text: "Use the design reference palette"; checked: appearance.referencePalette; onToggled: appearance.referencePalette = checked }
-                            CheckBox { text: "Hide notification and message previews"; checked: appearance.hideNotificationContent; onToggled: appearance.hideNotificationContent = checked }
+                            DmonSwitch { design: window.designTokens; Layout.fillWidth: true; text: "Use the design reference palette"; checked: appearance.referencePalette; onToggled: appearance.referencePalette = checked }
+                            DmonSwitch { design: window.designTokens; Layout.fillWidth: true; text: "Hide notification and message previews"; checked: appearance.hideNotificationContent; onToggled: appearance.hideNotificationContent = checked }
                         }
                     }
                     FeatureGate {
@@ -1064,7 +1141,8 @@ ApplicationWindow {
                             Label { visible: window.permissionsRefreshing; text: "Reading device permissions…"; color: design.muted }
                             Repeater {
                                 model: window.view === "Settings" ? window.permissions.filter(entry => entry.available) : []
-                                delegate: Switch {
+                                delegate: DmonSwitch {
+                                    design: window.designTokens
                                     required property var modelData
                                     Layout.fillWidth: true
                                     text: modelData.label
@@ -1085,6 +1163,59 @@ ApplicationWindow {
                 }
             }
         }
+        Rectangle {
+            visible: window.feedback.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: design.inset; Layout.rightMargin: design.inset; Layout.bottomMargin: 14; Layout.topMargin: 8
+            implicitHeight: Math.max(44, feedbackText.implicitHeight + 20)
+            radius: 12
+            color: design.raised
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14; anchors.rightMargin: 6
+                spacing: 10
+                DmonIcon { glyph: window.failed ? "close" : "check"; ink: window.failed ? design.dangerInk : design.accentInk; Layout.preferredWidth: 17; Layout.preferredHeight: 17 }
+                Label {
+                    id: feedbackText
+                    Layout.fillWidth: true
+                    text: window.feedback
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.AlertMessage
+                }
+                DmonButton { design: window.designTokens; variant: "icon"; glyph: "close"; text: "Dismiss message"; onClicked: window.feedback = "" }
+            }
+        }
+        }
+    }
+    DropArea {
+        id: windowDrop
+        anchors.fill: parent
+        enabled: window.sharing
+        onDropped: drop => { if (drop.hasUrls) { window.sendDropped(drop.urls); drop.acceptProposedAction() } }
+        Rectangle {
+            visible: windowDrop.containsDrag
+            anchors.fill: parent
+            color: "transparent"
+            border.width: 2
+            border.color: design.accentInk
+            Rectangle {
+                visible: window.view !== "Overview"
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 24
+                width: dropLabel.implicitWidth + 36; height: 46; radius: 14
+                color: design.accent
+                Label { id: dropLabel; anchors.centerIn: parent; text: "Drop to send to " + (window.device?.name || ""); textFormat: Text.PlainText; color: design.accentText; font.bold: true }
+            }
+        }
+        Repeater {
+            model: ["Ctrl+Shift+V", "Ctrl+B", "Ctrl+M", "Ctrl+R"]
+            delegate: Item {
+                required property string modelData
+                Shortcut { sequence: modelData; enabled: window.view === "Overview" && window.device?.isPaired === true; onActivated: window.runShortcut(modelData) }
+            }
+        }
+        Item { Shortcut { sequence: "Ctrl+K"; onActivated: window.showView("Overview") } }
     }
 
     FileDialog { id: files; title: "Send files"; fileMode: FileDialog.OpenFiles; onAccepted: plus.sendFiles(window.selectedId, selectedFiles) }

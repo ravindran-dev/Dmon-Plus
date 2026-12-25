@@ -5,16 +5,16 @@ import QtQuick.Controls
 TextField {
     id: field
     required property var design
-    implicitHeight: 38
+    implicitHeight: 39
     padding: 10
     color: design.foreground
     placeholderTextColor: design.muted
     selectionColor: design.accent
-    selectedTextColor: design.onAccent
+    selectedTextColor: design.accentText
     background: Rectangle {
-        radius: 8
+        radius: 10
         color: field.design.sidebar
-        border.color: field.activeFocus ? field.design.accent : field.design.line
+        border.color: field.activeFocus ? field.design.accentInk : field.design.line
         border.width: 1
     }
 }

@@ -16,7 +16,7 @@ dmon-plus-cli doctor --json
 | --- | --- |
 | Devices | LAN discovery, manual IP, pairing codes and fingerprints, remembered peers, battery, ping, unpairing |
 | Sharing | Multiple files, Android share sheet, desktop drag and drop, opt-in clipboard, transfer history, cancellable desktop uploads, and save receipts for phone-to-desktop transfers between updated Dmon Plus clients |
-| Desktop | Qt Quick device dashboard, Transfers, Messages, Notifications, Media and Settings pages, live Dmon theme reload, panel widget, file-manager action and Dmon Pulse transfer progress |
+| Desktop | Qt Quick command box (files, links and commands, with keyboard shortcuts), activity timeline, Transfers, Messages, Notifications, Media and Settings pages, live Dmon theme reload, panel widget, file-manager action and Dmon Pulse transfer progress |
 | Optional tools and plugins | Phone mirroring with scrcpy, phone notifications with inline actions when supported, SMS, MPRIS playback, ringing and authorized Android folders through SSHFS |
 
 To receive a file, choose your phone in the desktop app, open **Transfers**, and enable file sharing. The receive card shows the destination and opens it directly. On Android, tap **Send files** or choose **Dmon Plus** from the system share sheet. An updated Dmon Plus desktop confirms a transfer after saving it.

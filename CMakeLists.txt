@@ -5,7 +5,9 @@ find_package(Qt6 6.7 REQUIRED COMPONENTS Core Gui DBus Qml Quick QuickControls2 
 qt_standard_project_setup(REQUIRES 6.7)
 add_executable(dmon-plus desktop/main.cpp desktop/controller.cpp desktop/mirror.cpp core/backend.cpp core/media.cpp cli/cli.cpp)
 qt_add_resources(dmon-plus interface PREFIX / FILES
-    desktop/Main.qml desktop/DmonButton.qml desktop/DmonIcon.qml desktop/DeviceArtwork.qml
+    desktop/Main.qml desktop/DmonButton.qml desktop/DmonIcon.qml desktop/DmonProgress.qml
+    desktop/DmonSwitch.qml desktop/DmonSlider.qml desktop/DmonPicker.qml
+    desktop/CommandBox.qml desktop/ActivityRow.qml
     desktop/FeatureGate.qml desktop/DmonField.qml desktop/TransferRow.qml branding/dmon-plus.svg)
 target_compile_features(dmon-plus PRIVATE cxx_std_20)
 target_include_directories(dmon-plus PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

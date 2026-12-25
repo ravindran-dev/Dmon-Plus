@@ -25,6 +25,7 @@ Canvas {
             home: "M3 10l9-7 9 7v10h-6v-6H9v6H3z",
             overview: "M4 4h7v7H4z M15 4h5v4h-5z M4 15h7v5H4z M15 12h5v8h-5z",
             phone: "M9 3h6q2 0 2 2v14q0 2-2 2H9q-2 0-2-2V5q0-2 2-2z M11 17h2",
+            tablet: "M6 3h12q1 0 1 1v16q0 1-1 1H6q-1 0-1-1V4q0-1 1-1z M11 18h2",
             desktop: "M4 5h16q1 0 1 1v10q0 1-1 1H4q-1 0-1-1V6q0-1 1-1z M12 17v4 M8 21h8",
             mirror: "M3 8V5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-5 M3 17a4 4 0 0 1 4 4 M3 12a9 9 0 0 1 9 9 M3 21h.01",
             plus: "M12 5v14 M5 12h14",
@@ -45,6 +46,7 @@ Canvas {
             check: "M5 12l4 4L19 6",
             checkCircle: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z M8 12l3 3 5-6",
             arrow: "M7 12h10m-4-4 4 4-4 4",
+            chevron: "M7 10l5 5 5-5",
             minimize: "M6 15h12",
             maximize: "M6 6h12v12H6z",
             close: "M7 7l10 10M17 7 7 17"

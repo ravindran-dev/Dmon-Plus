@@ -11,11 +11,11 @@ RowLayout {
     readonly property bool running: transfer.state === "running"
     signal cancel()
     Layout.fillWidth: true
-    spacing: 11
+    spacing: 14
     implicitHeight: Math.max(42, transferContent.implicitHeight + 6)
 
     function sizeLabel(size) {
-        if (size < 0 || size === undefined) return ""
+        if (size === undefined || size < 0 || size === 0 && transfer.state !== "done") return ""
         if (size >= 1048576) return (size / 1048576).toFixed(1) + " MiB"
         if (size >= 1024) return (size / 1024).toFixed(1) + " KiB"
         return size + " B"
@@ -28,17 +28,10 @@ RowLayout {
         return direction + (reason ? " · " + reason : size ? " · " + size : "")
     }
 
-    Rectangle {
-        Layout.preferredWidth: 35
-        Layout.preferredHeight: 35
-        radius: 10
-        color: row.design.iconSurface
-        DmonIcon {
-            anchors.centerIn: parent
-            width: 17; height: 17
-            glyph: row.transfer.direction === "sent" ? "send" : "receive"
-            ink: row.running ? row.design.accent : row.design.muted
-        }
+    DmonIcon {
+        Layout.preferredWidth: 19; Layout.preferredHeight: 19
+        glyph: row.transfer.direction === "sent" ? "send" : "receive"
+        ink: row.running ? row.design.accentInk : row.design.muted
     }
     ColumnLayout {
         id: transferContent
@@ -46,12 +39,12 @@ RowLayout {
         spacing: 4
         Label { Layout.fillWidth: true; text: row.transfer.name || ""; textFormat: Text.PlainText; elide: Text.ElideRight; font.weight: Font.DemiBold }
         Label { Layout.fillWidth: true; text: row.summary(); textFormat: Text.PlainText; elide: Text.ElideRight; color: row.design.muted; font.pixelSize: 11 }
-        ProgressBar {
+        DmonProgress {
+            design: row.design
             visible: row.running
             Layout.fillWidth: true
             indeterminate: visible && row.transfer.progress === undefined
             value: row.transfer.progress === undefined ? 0 : row.transfer.progress
-            Accessible.name: "Transfer progress"
         }
     }
     DmonButton {
@@ -63,11 +56,11 @@ RowLayout {
         visible: row.detailed && !row.running
         text: row.transfer.state === "done" ? (row.transfer.direction === "sent" ? "Sent" : "Received")
             : row.transfer.state === "cancelled" ? "Cancelled" : "Failed"
-        color: row.transfer.state === "error" ? row.design.danger : row.design.muted
+        color: row.transfer.state === "error" ? row.design.dangerInk : row.design.muted
         font.pixelSize: 11
     }
     DmonIcon {
         visible: row.transfer.state === "done"
-        glyph: "checkCircle"; ink: row.design.accent; Layout.preferredWidth: 13; Layout.preferredHeight: 13
+        glyph: "checkCircle"; ink: row.design.accentInk; Layout.preferredWidth: 13; Layout.preferredHeight: 13
     }
 }
