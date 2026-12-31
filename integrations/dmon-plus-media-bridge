@@ -97,34 +97,48 @@ def sync_hertix_library(title: str, artist: str, pos_ms: int, is_playing: bool):
             lib = json.loads(HERTIX_LIBRARY.read_text(encoding="utf-8"))
             tracks = lib.get("tracks") or []
             nt = norm(title)
-            na = norm(artist)
+            na = norm(artist) if artist and artist.lower() != "unknown artist" else ""
+            # Ignore generic words from YouTube/filename titles like "full", "video", "128k".
+            stop = {"full", "video", "audio", "official", "lyric", "lyrics", "song", "hd", "4k", "128k", "320k", "from", "feat", "ft"}
+            nt_words = {w for w in nt.split() if len(w) >= 3 and w not in stop}
             best_idx = None
             best_score = 0
             for idx, tr in enumerate(tracks):
                 tt = norm(tr.get("title", ""))
+                tf = norm(tr.get("filename", ""))
                 ta = norm(tr.get("artist", ""))
+                cand_text = f"{tt} {tf}".strip()
+                if not cand_text:
+                    continue
                 score = 0
-                if nt and tt == nt:
+                if nt and tt and tt == nt:
+                    score += 20
+                elif nt and tt and len(tt) >= 4 and len(nt) >= 4 and (nt in tt or tt in nt):
                     score += 10
-                elif nt and (nt in tt or tt in nt):
-                    score += 5
-                if na and ta and (na in ta or ta in na):
+                elif nt_words:
+                    cand_words = {w for w in cand_text.split() if len(w) >= 3 and w not in stop}
+                    overlap = nt_words & cand_words
+                    if len(overlap) >= 2:
+                        score += len(overlap) * 4
+                if na and ta and len(ta) >= 3 and (na in ta or ta in na):
                     score += 3
                 if score > best_score:
                     best_score = score
                     best_idx = idx
-            if best_idx is not None and best_score >= 5:
+            if best_idx is not None and best_score >= 8:
                 matched = tracks[best_idx]
-                record["trackId"] = matched.get("id")
-                record["path"] = matched.get("path")
-                queue = lib.get("queue") or []
-                if matched.get("id") in queue:
-                    lib["queueIndex"] = queue.index(matched["id"])
-                else:
-                    lib["queue"] = [matched["id"]] + queue
-                    lib["queueIndex"] = 0
-                lib["position"] = max(0.0, pos_ms / 1000.0)
-                HERTIX_LIBRARY.write_text(json.dumps(lib, indent=2), encoding="utf-8")
+                path = matched.get("path")
+                if path and Path(path).is_file():
+                    record["trackId"] = matched.get("id")
+                    record["path"] = path
+                    queue = lib.get("queue") or []
+                    if matched.get("id") in queue:
+                        lib["queueIndex"] = queue.index(matched["id"])
+                    else:
+                        lib["queue"] = [matched["id"]] + queue
+                        lib["queueIndex"] = 0
+                    lib["position"] = max(0.0, pos_ms / 1000.0)
+                    HERTIX_LIBRARY.write_text(json.dumps(lib, indent=2), encoding="utf-8")
         except Exception:
             pass
     try:
