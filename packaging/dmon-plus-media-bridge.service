@@ -1,0 +1,13 @@
+[Unit]
+Description=Dmon Plus phone media MPRIS bridge for Waybar waves
+After=graphical-session.target dmon-plusd.service
+Wants=dmon-plusd.service
+
+[Service]
+Type=simple
+ExecStart=/home/ravi/Dmon-Plus/integrations/dmon-plus-media-bridge
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

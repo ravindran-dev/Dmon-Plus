@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Bridge Dmon Plus phone media (mprisremote) onto session D-Bus as an MPRIS player.
+
+Exposes org.mpris.MediaPlayer2.dmon_phone so Waybar's existing media waves,
+Dynamic Island popup, and `playerctl` automatically show YouTube, YouTube Music,
+and Hertix playback from the connected phone, and clicking Play/Pause resumes it.
+
+For Hertix, also writes the current track & position to
+~/.local/state/dmon-plus/hertix-sync.json and updates hertix-tui-library.json
+so Hertix TUI opens on the exact same song and position.
+"""
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+from gi.repository import Gio, GLib
+
+SERVICE = "org.kde.kdeconnect"
+ROOT = "/modules/kdeconnect"
+DAEMON = f"{SERVICE}.daemon"
+DEVICE_IFACE = f"{SERVICE}.device"
+MPRIS_REMOTE_IFACE = f"{DEVICE_IFACE}.mprisremote"
+
+MPRIS_NAME = "org.mpris.MediaPlayer2.dmon_phone"
+MPRIS_PATH = "/org/mpris/MediaPlayer2"
+MPRIS_ROOT = "org.mpris.MediaPlayer2"
+MPRIS_PLAYER = "org.mpris.MediaPlayer2.Player"
+PROPS_IFACE = "org.freedesktop.DBus.Properties"
+
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "dmon-plus"
+TRANSFERS_JSON = STATE_DIR / "transfers.json"
+HERTIX_SYNC = STATE_DIR / "hertix-sync.json"
+HERTIX_LIBRARY = Path.home() / "Hertix" / "hertix-tui-library.json"
+
+XML = """
+<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <method name="Raise"/>
+    <method name="Quit"/>
+    <property name="CanQuit" type="b" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+    <property name="HasTrackList" type="b" access="read"/>
+    <property name="Identity" type="s" access="read"/>
+    <property name="SupportedUriSchemes" type="as" access="read"/>
+    <property name="SupportedMimeTypes" type="as" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="Next"/>
+    <method name="Previous"/>
+    <method name="Pause"/>
+    <method name="PlayPause"/>
+    <method name="Stop"/>
+    <method name="Play"/>
+    <method name="Seek"><arg direction="in" type="x"/></method>
+    <method name="SetPosition"><arg direction="in" type="o"/><arg direction="in" type="x"/></method>
+    <method name="OpenUri"><arg direction="in" type="s"/></method>
+    <signal name="Seeked"><arg type="x"/></signal>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="Rate" type="d" access="readwrite"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+    <property name="Volume" type="d" access="readwrite"/>
+    <property name="Position" type="x" access="read"/>
+    <property name="MinimumRate" type="d" access="read"/>
+    <property name="MaximumRate" type="d" access="read"/>
+    <property name="CanGoNext" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/>
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/>
+    <property name="CanSeek" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+  </interface>
+</node>
+"""
+
+
+def norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def sync_hertix_library(title: str, artist: str, pos_ms: int, is_playing: bool):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    record = {
+        "title": title,
+        "artist": artist,
+        "positionMs": max(0, int(pos_ms)),
+        "isPlaying": bool(is_playing),
+        "trackId": None,
+        "path": None,
+    }
+    if HERTIX_LIBRARY.is_file() and title:
+        try:
+            lib = json.loads(HERTIX_LIBRARY.read_text(encoding="utf-8"))
+            tracks = lib.get("tracks") or []
+            nt = norm(title)
+            na = norm(artist)
+            best_idx = None
+            best_score = 0
+            for idx, tr in enumerate(tracks):
+                tt = norm(tr.get("title", ""))
+                ta = norm(tr.get("artist", ""))
+                score = 0
+                if nt and tt == nt:
+                    score += 10
+                elif nt and (nt in tt or tt in nt):
+                    score += 5
+                if na and ta and (na in ta or ta in na):
+                    score += 3
+                if score > best_score:
+                    best_score = score
+                    best_idx = idx
+            if best_idx is not None and best_score >= 5:
+                matched = tracks[best_idx]
+                record["trackId"] = matched.get("id")
+                record["path"] = matched.get("path")
+                queue = lib.get("queue") or []
+                if matched.get("id") in queue:
+                    lib["queueIndex"] = queue.index(matched["id"])
+                else:
+                    lib["queue"] = [matched["id"]] + queue
+                    lib["queueIndex"] = 0
+                lib["position"] = max(0.0, pos_ms / 1000.0)
+                HERTIX_LIBRARY.write_text(json.dumps(lib, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    try:
+        HERTIX_SYNC.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+class PhoneMediaBridge:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.owner_id = 0
+        self.reg_ids = []
+        self.device_id = None
+        self.player = ""
+        self.title = ""
+        self.artist = ""
+        self.album = ""
+        self.status = "Stopped"
+        self.length_us = 0
+        self.pos_us = 0
+        self.art = ""
+        self.last_hertix_key = None
+        self.paired_states = {}
+        self.announced_startup = False
+        self.started_at = time.monotonic()
+        self.last_probe_at = 0.0
+        self.seen_transfer_ids = self._load_transfer_ids()
+        self.probed_gateways = set()
+
+    def _load_transfer_ids(self):
+        if not TRANSFERS_JSON.is_file():
+            return set()
+        try:
+            data = json.loads(TRANSFERS_JSON.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return {str(item.get("id")) for item in data if item.get("id")}
+        except Exception:
+            pass
+        return set()
+
+    def _check_received_transfers(self):
+        if not TRANSFERS_JSON.is_file():
+            return
+        try:
+            data = json.loads(TRANSFERS_JSON.read_text(encoding="utf-8"))
+            if not isinstance(data, list):
+                return
+            for item in data:
+                tid = str(item.get("id") or "")
+                if not tid or tid in self.seen_transfer_ids:
+                    continue
+                self.seen_transfer_ids.add(tid)
+                if item.get("direction") != "received":
+                    continue
+                name = str(item.get("name") or "File")
+                path = str(item.get("path") or "")
+                if not path:
+                    path = str(Path.home() / "Downloads" / Path(name).name)
+                self._notify_file_received(name, path)
+        except Exception:
+            pass
+
+    def _notify_file_received(self, name: str, path: str):
+        def worker():
+            try:
+                folder = str(Path(path).parent)
+                res = subprocess.run(
+                    [
+                        "notify-send",
+                        "-a", "Dmon Plus",
+                        "-i", "document-save",
+                        "--wait",
+                        "--action=open=Open file",
+                        "--action=folder=Open folder",
+                        f"Received {name}",
+                        f"Saved to {folder}",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                choice = (res.stdout or "").strip()
+                if choice == "open" and Path(path).exists():
+                    subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif choice == "folder" and Path(folder).is_dir():
+                    subprocess.Popen(["xdg-open", folder], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _hotspot_gateway(self):
+        try:
+            out = subprocess.check_output(["ip", "route", "show", "default"], text=True, timeout=2)
+            for line in out.splitlines():
+                parts = line.split()
+                if "via" in parts:
+                    gw = parts[parts.index("via") + 1]
+                    if gw.startswith(("192.168.", "10.", "172.")):
+                        return gw
+        except Exception:
+            pass
+        return None
+
+    def _notify(self, title: str, body: str):
+        try:
+            subprocess.Popen(
+                ["notify-send", "-a", "Dmon Plus", "-i", "smartphone", title, body],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+
+    def _monitor_connections(self):
+        all_paired = self._call(ROOT, DAEMON, "devices", GLib.Variant("(bb)", (True, False)), GLib.VariantType("(as)")) or []
+        now = time.monotonic()
+        any_offline = False
+        online_names = []
+        for dev_id in all_paired:
+            props = self._get_props(f"{ROOT}/devices/{dev_id}", DEVICE_IFACE)
+            if not props:
+                continue
+            name = str(props.get("name") or dev_id)
+            online = bool(props.get("isReachable", False))
+            if online:
+                online_names.append(name)
+            else:
+                any_offline = True
+            prev = self.paired_states.get(dev_id)
+            self.paired_states[dev_id] = online
+            if prev is not None and prev != online:
+                if online:
+                    self._notify("Dmon Plus · Connected", f"{name} is connected on your Wi-Fi.")
+                else:
+                    self._notify("Dmon Plus · Disconnected", f"{name} went offline. Watching Wi-Fi…")
+        if not self.announced_startup and (now - self.started_at >= 5.0):
+            self.announced_startup = True
+            if online_names:
+                self._notify("Dmon Plus · Connected", f"{', '.join(online_names)} connected on your Wi-Fi.")
+            elif all_paired:
+                self._notify("Dmon Plus · Searching", "No paired phone online yet. Will auto-connect on Wi-Fi.")
+        if any_offline and (now - self.last_probe_at >= 15.0):
+            self.last_probe_at = now
+            gw = self._hotspot_gateway()
+            if gw and gw not in self.probed_gateways:
+                self.probed_gateways.add(gw)
+                try:
+                    existing = self._call(ROOT, PROPS_IFACE, "Get", GLib.Variant("(ss)", (DAEMON, "customDevices")), GLib.VariantType("(v)"))
+                    hosts = list(existing) if isinstance(existing, (list, tuple)) else []
+                    if gw not in hosts:
+                        hosts.append(gw)
+                        self._call(
+                            ROOT,
+                            PROPS_IFACE,
+                            "Set",
+                            GLib.Variant("(ssv)", (DAEMON, "customDevices", GLib.Variant("as", hosts))),
+                        )
+                except Exception:
+                    pass
+            self._call(ROOT, DAEMON, "forceOnNetworkChange")
+
+    def _call(self, path, iface, method, params=None, sig=None):
+        try:
+            res = self.bus.call_sync(SERVICE, path, iface, method, params, sig, Gio.DBusCallFlags.NONE, 1500, None)
+            return res.unpack()[0] if res else None
+        except Exception:
+            return None
+
+    def _get_props(self, path, iface):
+        res = self._call(path, PROPS_IFACE, "GetAll", GLib.Variant("(s)", (iface,)), GLib.VariantType("(a{sv})"))
+        return res if isinstance(res, dict) else {}
+
+    def _send_action(self, action: str):
+        if not self.device_id:
+            return
+        self._call(
+            f"{ROOT}/devices/{self.device_id}/mprisremote",
+            MPRIS_REMOTE_IFACE,
+            "sendAction",
+            GLib.Variant("(s)", (action,)),
+        )
+
+    def _ensure_exported(self):
+        if self.owner_id:
+            return
+        node = Gio.DBusNodeInfo.new_for_xml(XML)
+        for iface in node.interfaces:
+            rid = self.bus.register_object(MPRIS_PATH, iface, self._on_method, self._on_get, self._on_set)
+            self.reg_ids.append(rid)
+        self.owner_id = Gio.bus_own_name_on_connection(self.bus, MPRIS_NAME, Gio.BusNameOwnerFlags.NONE, None, None)
+
+    def _unexport(self):
+        if not self.owner_id:
+            return
+        Gio.bus_unown_name(self.owner_id)
+        self.owner_id = 0
+        for rid in self.reg_ids:
+            self.bus.unregister_object(rid)
+        self.reg_ids.clear()
+
+    def _emit_changed(self):
+        if not self.owner_id:
+            return
+        changed = GLib.Variant(
+            "(sa{sv}as)",
+            (
+                MPRIS_PLAYER,
+                {
+                    "PlaybackStatus": GLib.Variant("s", self.status),
+                    "Metadata": GLib.Variant("a{sv}", self._metadata()),
+                },
+                [],
+            ),
+        )
+        self.bus.emit_signal(None, MPRIS_PATH, PROPS_IFACE, "PropertiesChanged", changed)
+
+    def _metadata(self):
+        if not self.title and not self.player:
+            return {}
+        data = {
+            "mpris:trackid": GLib.Variant("o", "/org/dmon/plus/phone/track/current"),
+            "xesam:title": GLib.Variant("s", self.title or self.player or "Phone Media"),
+            "xesam:artist": GLib.Variant("as", [self.artist or self.player or "Phone"]),
+            "xesam:album": GLib.Variant("s", self.album or self.player or ""),
+            "mpris:length": GLib.Variant("x", int(self.length_us)),
+        }
+        if self.art:
+            data["mpris:artUrl"] = GLib.Variant("s", self.art)
+        return data
+
+    def _on_method(self, conn, sender, path, iface, method, params, inv):
+        if method in ("Play", "Pause", "PlayPause", "Next", "Previous", "Stop"):
+            self._send_action(method)
+        elif method == "Seek":
+            offset_us = params.unpack()[0]
+            target_ms = max(0, (self.pos_us + offset_us) // 1000)
+            if self.device_id:
+                self._call(
+                    f"{ROOT}/devices/{self.device_id}/mprisremote",
+                    PROPS_IFACE,
+                    "Set",
+                    GLib.Variant("(ssv)", (MPRIS_REMOTE_IFACE, "position", GLib.Variant("i", int(target_ms)))),
+                )
+        inv.return_value(None)
+
+    def _on_get(self, conn, sender, path, iface, prop):
+        if iface == MPRIS_ROOT:
+            return {
+                "CanQuit": GLib.Variant("b", False),
+                "CanRaise": GLib.Variant("b", False),
+                "HasTrackList": GLib.Variant("b", False),
+                "Identity": GLib.Variant("s", f"Dmon Plus ({self.player or 'Phone'})"),
+                "SupportedUriSchemes": GLib.Variant("as", []),
+                "SupportedMimeTypes": GLib.Variant("as", []),
+            }.get(prop)
+        return {
+            "PlaybackStatus": GLib.Variant("s", self.status),
+            "Rate": GLib.Variant("d", 1.0),
+            "Metadata": GLib.Variant("a{sv}", self._metadata()),
+            "Volume": GLib.Variant("d", 1.0),
+            "Position": GLib.Variant("x", int(self.pos_us)),
+            "MinimumRate": GLib.Variant("d", 1.0),
+            "MaximumRate": GLib.Variant("d", 1.0),
+            "CanGoNext": GLib.Variant("b", True),
+            "CanGoPrevious": GLib.Variant("b", True),
+            "CanPlay": GLib.Variant("b", True),
+            "CanPause": GLib.Variant("b", True),
+            "CanSeek": GLib.Variant("b", self.length_us > 0),
+            "CanControl": GLib.Variant("b", True),
+        }.get(prop)
+
+    def _on_set(self, conn, sender, path, iface, prop, val):
+        return False
+
+    def poll(self):
+        self._monitor_connections()
+        self._check_received_transfers()
+        devices = self._call(ROOT, DAEMON, "devices", GLib.Variant("(bb)", (True, True)), GLib.VariantType("(as)")) or []
+        chosen = None
+        for dev_id in devices:
+            props = self._get_props(f"{ROOT}/devices/{dev_id}/mprisremote", MPRIS_REMOTE_IFACE)
+            if not props:
+                continue
+            players = props.get("playerList") or []
+            if not players:
+                continue
+            chosen = (dev_id, props)
+            if props.get("isPlaying"):
+                break
+
+        if not chosen:
+            if self.owner_id:
+                self.status = "Stopped"
+                self.title = ""
+                self.artist = ""
+                self._emit_changed()
+                self._unexport()
+            self.device_id = None
+            return True
+
+        dev_id, props = chosen
+        self.device_id = dev_id
+        player = str(props.get("player") or (props.get("playerList") or [""])[0])
+        title = str(props.get("title") or props.get("nowPlaying") or "")
+        artist = str(props.get("artist") or "")
+        album = str(props.get("album") or "")
+        is_playing = bool(props.get("isPlaying", False))
+        status = "Playing" if is_playing else "Paused"
+        length_us = int(props.get("length", 0) or 0) * 1000
+        pos_ms = int(props.get("position", 0) or 0)
+        pos_us = pos_ms * 1000
+        art = str(props.get("localAlbumArtUrl") or "")
+
+        changed = (player, title, artist, album, status, length_us, art) != (
+            self.player, self.title, self.artist, self.album, self.status, self.length_us, self.art
+        )
+        self.player = player
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.status = status
+        self.length_us = length_us
+        self.pos_us = pos_us
+        self.art = art
+
+        if not self.owner_id:
+            self._ensure_exported()
+            self._emit_changed()
+        elif changed:
+            self._emit_changed()
+
+        if "hertix" in player.lower() or "ythub" in player.lower():
+            hkey = (title, artist, is_playing, pos_ms // 5000)
+            if hkey != self.last_hertix_key:
+                self.last_hertix_key = hkey
+                sync_hertix_library(title, artist, pos_ms, is_playing)
+        return True
+
+    def run(self):
+        self.poll()
+        GLib.timeout_add(1000, self.poll)
+        GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    PhoneMediaBridge().run()

@@ -3,8 +3,10 @@ package org.dmon.plus.net
 
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -27,14 +29,28 @@ class LinkService : Service() {
     private var connectivityManager: ConnectivityManager? = null
     private var callbackRegistered = false
 
+    private var lastNetworkChangeMs = 0L
+    private var apReceiverRegistered = false
+    private val apReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            triggerNetworkChange()
+        }
+    }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            engine.onNetworkChanged()
+            triggerNetworkChange()
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
-            engine.onNetworkChanged()
+            triggerNetworkChange()
         }
+    }
+
+    private fun triggerNetworkChange() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastNetworkChangeMs < 3_000L) return
+        lastNetworkChangeMs = now
+        engine.onNetworkChanged()
     }
 
     override fun onCreate() {
@@ -47,10 +63,15 @@ class LinkService : Service() {
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .build()
         runCatching {
             connectivityManager?.registerNetworkCallback(request, networkCallback)
             callbackRegistered = true
+        }
+        runCatching {
+            registerReceiver(apReceiver, IntentFilter("android.net.wifi.WIFI_AP_STATE_CHANGED"))
+            apReceiverRegistered = true
         }
 
         serviceScope.launch {
@@ -75,6 +96,9 @@ class LinkService : Service() {
     override fun onDestroy() {
         if (callbackRegistered) {
             runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        }
+        if (apReceiverRegistered) {
+            runCatching { unregisterReceiver(apReceiver) }
         }
         serviceScope.cancel()
         super.onDestroy()

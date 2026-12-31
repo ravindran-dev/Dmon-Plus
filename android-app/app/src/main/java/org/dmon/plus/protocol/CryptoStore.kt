@@ -60,8 +60,8 @@ class CryptoStore(context: Context) {
             val subject = X500Name("CN=$id,O=Dmon,OU=Dmon Plus")
             val serial = BigInteger(128, SecureRandom()).abs()
             val builder = JcaX509v3CertificateBuilder(subject, serial, notBefore, notAfter, subject, pair.public)
-            val signer = JcaContentSignerBuilder("SHA256withECDSA").setProvider(BouncyCastleProvider.PROVIDER_NAME).build(pair.private)
-            val cert = JcaX509CertificateConverter().setProvider(BouncyCastleProvider.PROVIDER_NAME).getCertificate(builder.build(signer))
+            val signer = JcaContentSignerBuilder("SHA256withECDSA").build(pair.private)
+            val cert = JcaX509CertificateConverter().getCertificate(builder.build(signer))
 
             privateKey = pair.private
             certificate = cert
@@ -105,7 +105,7 @@ class CryptoStore(context: Context) {
         }
     }
 
-    fun verificationKey(peerCert: X509Certificate): String {
+    fun verificationKey(peerCert: X509Certificate, pairingTimestamp: Long? = null): String {
         val a = certificate.publicKey.encoded
         val b = peerCert.publicKey.encoded
         val cmp = compareUnsignedBytes(a, b)
@@ -114,6 +114,9 @@ class CryptoStore(context: Context) {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(first)
         digest.update(second)
+        if (pairingTimestamp != null && pairingTimestamp > 0L) {
+            digest.update(pairingTimestamp.toString().toByteArray(Charsets.UTF_8))
+        }
         return digest.digest().joinToString("") { "%02X".format(it) }.take(8)
     }
 

@@ -49,7 +49,13 @@ data class Packet(
         const val TYPE_CLIPBOARD = "kdeconnect.clipboard"
         const val TYPE_SHARE_REQUEST = "kdeconnect.share.request"
         const val TYPE_FIND_PHONE = "kdeconnect.findmyphone.request"
-        const val TYPE_DMON_THEME = "kdeconnect.dmon.theme"
+        const val TYPE_NOTIFICATION = "kdeconnect.notification"
+        const val TYPE_NOTIFICATION_REQUEST = "kdeconnect.notification.request"
+        const val TYPE_MPRIS = "kdeconnect.mpris"
+        const val TYPE_MPRIS_REQUEST = "kdeconnect.mpris.request"
+        const val TYPE_SYSTEMVOLUME = "kdeconnect.systemvolume"
+        const val TYPE_SYSTEMVOLUME_REQUEST = "kdeconnect.systemvolume.request"
+        const val TYPE_DMON_THEME = "dmon.theme"
 
         fun parse(line: String): Packet? {
             return runCatching {

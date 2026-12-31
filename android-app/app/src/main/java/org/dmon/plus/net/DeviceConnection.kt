@@ -8,9 +8,11 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.dmon.plus.protocol.CryptoStore
 import org.dmon.plus.protocol.DeviceIdentity
@@ -42,16 +44,31 @@ class DeviceConnection(
     private val onPacket: (DeviceConnection, Packet) -> Unit,
     private val onClosed: (DeviceConnection) -> Unit,
     private val onLog: (String) -> Unit,
+    private val onTransfer: (name: String, sizeBytes: Long, direction: String, deviceName: String, uri: String?) -> Unit = { _, _, _, _, _ -> },
 ) {
     private val writer = BufferedWriter(OutputStreamWriter(sslSocket.outputStream, Charsets.UTF_8))
     private val reader = BufferedReader(InputStreamReader(sslSocket.inputStream, Charsets.UTF_8))
+    private val sendQueue = Channel<Packet>(capacity = Channel.UNLIMITED)
     private var readJob: Job? = null
+    private var writeJob: Job? = null
 
     @Volatile
     var isClosed = false
         private set
 
     fun start() {
+        writeJob = scope.launch(Dispatchers.IO) {
+            try {
+                for (packet in sendQueue) {
+                    if (isClosed) break
+                    writer.write(packet.serialize())
+                    writer.flush()
+                }
+            } catch (e: Exception) {
+                Log.w("DmonConn", "Send failed for ${peerIdentity.deviceName}: ${e.message}")
+                close()
+            }
+        }
         readJob = scope.launch(Dispatchers.IO) {
             try {
                 while (!isClosed) {
@@ -60,8 +77,8 @@ class DeviceConnection(
                     val packet = Packet.parse(line) ?: continue
                     onPacket(this@DeviceConnection, packet)
                 }
-            } catch (_: Exception) {
-                // Socket closed or dropped.
+            } catch (e: Exception) {
+                Log.d("DmonConn", "Read ended for ${peerIdentity.deviceName}: ${e.message}")
             } finally {
                 close()
             }
@@ -70,16 +87,7 @@ class DeviceConnection(
 
     fun send(packet: Packet): Boolean {
         if (isClosed) return false
-        return try {
-            synchronized(writer) {
-                writer.write(packet.serialize())
-                writer.flush()
-            }
-            true
-        } catch (_: Exception) {
-            close()
-            false
-        }
+        return sendQueue.trySend(packet).isSuccess
     }
 
     fun sendFile(uri: Uri) {
@@ -143,6 +151,7 @@ class DeviceConnection(
                     }
                 }
                 onLog("Sent $name to ${peerIdentity.deviceName}")
+                onTransfer(name, size.coerceAtLeast(0L), "sent", peerIdentity.deviceName, uri.toString())
             }.onFailure {
                 onLog("Failed to send $name: ${it.message}")
             }
@@ -170,10 +179,12 @@ class DeviceConnection(
                     }
                     val targetUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                         ?: error("Unable to create file in Downloads")
+                    var copied = 0L
                     resolver.openOutputStream(targetUri)?.use { out ->
-                        socket.inputStream.copyTo(out, bufferSize = 64 * 1024)
+                        copied = socket.inputStream.copyTo(out, bufferSize = 64 * 1024)
                         out.flush()
                     }
+                    onTransfer(filename, copied, "received", peerIdentity.deviceName, targetUri.toString())
                 }
                 onLog("Received $filename from ${peerIdentity.deviceName}")
             }.onFailure {
@@ -185,6 +196,8 @@ class DeviceConnection(
     fun close() {
         if (isClosed) return
         isClosed = true
+        sendQueue.close()
+        writeJob?.cancel()
         readJob?.cancel()
         runCatching { sslSocket.close() }
         onClosed(this)
@@ -201,6 +214,7 @@ class DeviceConnection(
             onPacket: (DeviceConnection, Packet) -> Unit,
             onClosed: (DeviceConnection) -> Unit,
             onLog: (String) -> Unit,
+            onTransfer: (name: String, sizeBytes: Long, direction: String, deviceName: String, uri: String?) -> Unit = { _, _, _, _, _ -> },
         ): DeviceConnection? {
             return runCatching {
                 rawSocket.keepAlive = true
@@ -245,6 +259,7 @@ class DeviceConnection(
                     onPacket = onPacket,
                     onClosed = onClosed,
                     onLog = onLog,
+                    onTransfer = onTransfer,
                 )
             }.getOrElse {
                 runCatching { rawSocket.close() }
@@ -263,6 +278,7 @@ class DeviceConnection(
             onPacket: (DeviceConnection, Packet) -> Unit,
             onClosed: (DeviceConnection) -> Unit,
             onLog: (String) -> Unit,
+            onTransfer: (name: String, sizeBytes: Long, direction: String, deviceName: String, uri: String?) -> Unit = { _, _, _, _, _ -> },
         ): DeviceConnection? {
             return runCatching {
                 val rawSocket = Socket()
@@ -305,6 +321,7 @@ class DeviceConnection(
                     onPacket = onPacket,
                     onClosed = onClosed,
                     onLog = onLog,
+                    onTransfer = onTransfer,
                 )
             }.getOrNull()
         }

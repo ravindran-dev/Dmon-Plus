@@ -33,6 +33,10 @@ data class DeviceIdentity(
             Packet.TYPE_CLIPBOARD,
             Packet.TYPE_SHARE_REQUEST,
             Packet.TYPE_FIND_PHONE,
+            Packet.TYPE_NOTIFICATION_REQUEST,
+            Packet.TYPE_MPRIS,
+            Packet.TYPE_MPRIS_REQUEST,
+            Packet.TYPE_SYSTEMVOLUME,
             Packet.TYPE_DMON_THEME,
         )
 
@@ -41,6 +45,11 @@ data class DeviceIdentity(
             Packet.TYPE_BATTERY,
             Packet.TYPE_CLIPBOARD,
             Packet.TYPE_SHARE_REQUEST,
+            Packet.TYPE_FIND_PHONE,
+            Packet.TYPE_NOTIFICATION,
+            Packet.TYPE_MPRIS,
+            Packet.TYPE_MPRIS_REQUEST,
+            Packet.TYPE_SYSTEMVOLUME_REQUEST,
         )
 
         fun local(deviceId: String, tcpPort: Int, customName: String? = null): DeviceIdentity {

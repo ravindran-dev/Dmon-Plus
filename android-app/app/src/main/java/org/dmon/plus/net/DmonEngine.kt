@@ -38,11 +38,41 @@ import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
 data class DmonThemeColors(
-    val bg: Long = 0xFF0D0F12,
-    val surface: Long = 0xFF161A20,
-    val accent: Long = 0xFFB8FF4A,
-    val text: Long = 0xFFF2F5F7,
-    val muted: Long = 0xFF8C96A6,
+    val name: String = "Dmon Void",
+    val isDark: Boolean = true,
+    val bg: Long = 0xFF090B0E,
+    val bg1: Long = 0xFF101419,
+    val surface: Long = 0xFF181D24,
+    val elevated: Long = 0xFF222831,
+    val border: Long = 0xFF2A323C,
+    val fg: Long = 0xFFF4F6F8,
+    val fg2: Long = 0xFFA4ADB8,
+    val accent: Long = 0xFFB8F53D,
+    val onAccent: Long = 0xFF0B1003,
+)
+
+data class TransferRecord(
+    val id: String,
+    val name: String,
+    val sizeBytes: Long,
+    val direction: String,
+    val deviceName: String,
+    val timestampMs: Long,
+    val uri: String? = null,
+)
+
+data class AlertRecord(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val timestampMs: Long,
+)
+
+data class RemoteMediaState(
+    val player: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val isPlaying: Boolean = false,
 )
 
 data class PeerUiState(
@@ -57,13 +87,30 @@ data class PeerUiState(
     val verificationKey: String? = null,
 )
 
+data class DesktopVolumeState(
+    val name: String = "",
+    val volume: Int = 50,
+    val maxVolume: Int = 100,
+    val muted: Boolean = false,
+)
+
 data class EngineUiState(
     val deviceName: String = "",
+    val batteryPercent: Int = 100,
     val running: Boolean = false,
     val peers: List<PeerUiState> = emptyList(),
+    val transfers: List<TransferRecord> = emptyList(),
+    val alerts: List<AlertRecord> = emptyList(),
     val customHosts: List<String> = emptyList(),
     val theme: DmonThemeColors = DmonThemeColors(),
+    val followPcTheme: Boolean = true,
     val events: List<String> = emptyList(),
+    val mediaAccessGranted: Boolean = false,
+    val batteryUnrestricted: Boolean = false,
+    val pluginPrefs: Map<String, Boolean> = emptyMap(),
+    val remoteMedia: RemoteMediaState = RemoteMediaState(),
+    val desktopVolume: DesktopVolumeState = DesktopVolumeState(),
+    val ota: OtaState = OtaState(),
 )
 
 class DmonEngine(private val context: Context) {
@@ -73,13 +120,33 @@ class DmonEngine(private val context: Context) {
     private val connections = ConcurrentHashMap<String, DeviceConnection>()
     private val pairRequestedByMe = ConcurrentHashMap.newKeySet<String>()
     private val pairRequestedByPeer = ConcurrentHashMap.newKeySet<String>()
+    private val pairingTimestamps = ConcurrentHashMap<String, Long>()
     private val connecting = ConcurrentHashMap.newKeySet<String>()
     private var retryJob: Job? = null
     private var batteryReceiverRegistered = false
+    private var clipboardListenerRegistered = false
+    @Volatile
+    private var lastClipboardText: String = ""
+    private val clipboardManager by lazy {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    }
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+        val text = runCatching {
+            clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull() ?: return@OnPrimaryClipChangedListener
+        if (text.isEmpty() || text == lastClipboardText) return@OnPrimaryClipChangedListener
+        if (!isPluginEnabled("clipboard")) return@OnPrimaryClipChangedListener
+        lastClipboardText = text
+        for (conn in connections.values) {
+            if (trustStore.isTrusted(conn.peerIdentity.deviceId)) {
+                conn.send(Packet(Packet.TYPE_CLIPBOARD, JSONObject().put("content", text)))
+            }
+        }
+    }
 
     private val _state = MutableStateFlow(
         EngineUiState(
-            deviceName = localIdentity().deviceName,
+            deviceName = DeviceIdentity.local(crypto.deviceId, Discovery.DEFAULT_PORT).deviceName,
             customHosts = trustStore.customHosts(),
         ),
     )
@@ -96,25 +163,186 @@ class DmonEngine(private val context: Context) {
         onTcpAccepted = ::handleTcpAccepted,
     )
 
+    private val transferPrefs = context.getSharedPreferences("dmon_plus_transfers", Context.MODE_PRIVATE)
+    private val themePrefs = context.getSharedPreferences("dmon_plus_theme", Context.MODE_PRIVATE)
+    private val pluginStorage = context.getSharedPreferences("dmon_plus_plugins", Context.MODE_PRIVATE)
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
+            updateLocalBattery(intent)
             for (conn in connections.values) {
                 sendBattery(conn)
             }
         }
     }
 
+    private val mediaBridge = MediaBridge(context) { packet ->
+        if (!isPluginEnabled("phone-media")) return@MediaBridge
+        for (conn in connections.values) {
+            if (trustStore.isTrusted(conn.peerIdentity.deviceId)) {
+                conn.send(packet)
+            }
+        }
+    }
+
     init {
         ensureNotificationChannels()
+        loadTransfers()
+        loadThemePreference()
+        loadPluginPreferences()
+        updateLocalBattery(context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
         refreshPeers()
     }
 
-    fun localIdentity(): DeviceIdentity = DeviceIdentity.local(crypto.deviceId, discovery.tcpPort)
+    fun localIdentity(): DeviceIdentity {
+        val customName = pluginStorage.getString("device_name", null)
+        return DeviceIdentity.local(crypto.deviceId, discovery.tcpPort, customName)
+    }
+
+    fun setDeviceName(name: String) {
+        val trimmed = name.trim()
+        pluginStorage.edit().putString("device_name", trimmed).apply()
+        _state.update { it.copy(deviceName = localIdentity().deviceName) }
+    }
+
+    fun isPluginEnabled(key: String): Boolean = _state.value.pluginPrefs[key] ?: true
+
+    fun setPluginEnabled(key: String, enabled: Boolean) {
+        pluginStorage.edit().putBoolean("plugin_$key", enabled).apply()
+        _state.update { it.copy(pluginPrefs = it.pluginPrefs + (key to enabled)) }
+        if (key == "phone-media" && enabled) {
+            mediaBridge.refresh()
+            mediaBridge.sendPlayerList()
+        }
+    }
+
+    private fun loadPluginPreferences() {
+        val keys = listOf("files", "clipboard", "notifications", "media-control", "desktop-volume", "phone-media", "ring", "find-desktop", "theme")
+        val map = keys.associateWith { pluginStorage.getBoolean("plugin_$it", true) }
+        val customName = pluginStorage.getString("device_name", null)
+        _state.update {
+            it.copy(
+                pluginPrefs = map,
+                deviceName = DeviceIdentity.local(crypto.deviceId, Discovery.DEFAULT_PORT, customName).deviceName,
+            )
+        }
+    }
+
+    fun onNotificationPosted(id: String, appName: String, title: String, text: String, timeMs: Long) {
+        if (!isPluginEnabled("notifications")) return
+        val ticker = if (title.isNotBlank() && text.isNotBlank()) "$title: $text" else title.ifBlank { text }
+        val packet = Packet(
+            type = Packet.TYPE_NOTIFICATION,
+            body = JSONObject()
+                .put("id", id)
+                .put("appName", appName)
+                .put("title", title)
+                .put("text", text)
+                .put("ticker", ticker)
+                .put("time", timeMs.toString())
+                .put("isClearable", true),
+        )
+        for (conn in connections.values) {
+            if (trustStore.isTrusted(conn.peerIdentity.deviceId)) {
+                conn.send(packet)
+            }
+        }
+    }
+
+    fun onNotificationRemoved(id: String) {
+        if (!isPluginEnabled("notifications")) return
+        val packet = Packet(
+            type = Packet.TYPE_NOTIFICATION,
+            body = JSONObject().put("id", id).put("isCancel", true),
+        )
+        for (conn in connections.values) {
+            if (trustStore.isTrusted(conn.peerIdentity.deviceId)) {
+                conn.send(packet)
+            }
+        }
+    }
+
+    fun requestDesktopVolume(deviceId: String) {
+        val conn = connections[deviceId] ?: return
+        conn.send(Packet(Packet.TYPE_SYSTEMVOLUME_REQUEST, JSONObject().put("requestSinks", true)))
+    }
+
+    fun setDesktopVolume(deviceId: String, volume: Int) {
+        val conn = connections[deviceId] ?: return
+        val sink = _state.value.desktopVolume.name.ifBlank { return }
+        conn.send(Packet(Packet.TYPE_SYSTEMVOLUME_REQUEST, JSONObject().put("name", sink).put("volume", volume)))
+        _state.update { it.copy(desktopVolume = it.desktopVolume.copy(volume = volume)) }
+    }
+
+    fun toggleDesktopMute(deviceId: String) {
+        val conn = connections[deviceId] ?: return
+        val sink = _state.value.desktopVolume.name.ifBlank { return }
+        val next = !_state.value.desktopVolume.muted
+        conn.send(Packet(Packet.TYPE_SYSTEMVOLUME_REQUEST, JSONObject().put("name", sink).put("muted", next)))
+        _state.update { it.copy(desktopVolume = it.desktopVolume.copy(muted = next)) }
+    }
+
+    fun checkForUpdates() {
+        if (_state.value.ota.checking || _state.value.ota.downloading) return
+        _state.update { it.copy(ota = it.ota.copy(checking = true, status = "Checking GitHub…")) }
+        scope.launch {
+            val current = _state.value.ota.currentVersion
+            val result = OtaUpdater.checkLatest(current)
+            result.onSuccess { release ->
+                if (release != null) {
+                    _state.update {
+                        it.copy(ota = it.ota.copy(checking = false, available = release, status = "Update available: v${release.version}"))
+                    }
+                    addEvent("Update v${release.version} available")
+                } else {
+                    _state.update {
+                        it.copy(ota = it.ota.copy(checking = false, available = null, status = "Up to date (v$current)"))
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(ota = it.ota.copy(checking = false, status = "Check failed: ${err.message}"))
+                }
+            }
+        }
+    }
+
+    fun installUpdate() {
+        val release = _state.value.ota.available ?: return
+        if (_state.value.ota.downloading) return
+        _state.update { it.copy(ota = it.ota.copy(downloading = true, progress = 0f, status = "Downloading v${release.version}…")) }
+        scope.launch {
+            val result = OtaUpdater.downloadAndInstall(context, release) { progress ->
+                _state.update { it.copy(ota = it.ota.copy(progress = progress, status = "Downloading ${(progress * 100).toInt()}%")) }
+            }
+            result.onSuccess {
+                _state.update { it.copy(ota = it.ota.copy(downloading = false, progress = 1f, status = "Opening installer…")) }
+            }.onFailure { err ->
+                _state.update { it.copy(ota = it.ota.copy(downloading = false, status = "Download failed: ${err.message}")) }
+            }
+        }
+    }
+
+    fun hasMediaAccess(): Boolean = mediaBridge.hasAccess()
+
+    fun refreshMediaAccess() {
+        val granted = mediaBridge.hasAccess()
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val unrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        _state.update { it.copy(mediaAccessGranted = granted, batteryUnrestricted = unrestricted) }
+        if (granted) {
+            mediaBridge.start()
+            if (isPluginEnabled("phone-media")) {
+                mediaBridge.sendPlayerList()
+            }
+        }
+    }
 
     fun start() {
         if (!_state.value.running) {
             discovery.start()
             registerBatteryReceiver()
+            registerClipboardListener()
+            refreshMediaAccess()
             _state.update { it.copy(running = true) }
             addEvent("Discovery active on Wi-Fi")
         }
@@ -123,8 +351,10 @@ class DmonEngine(private val context: Context) {
 
     fun stop() {
         retryJob?.cancel()
+        mediaBridge.stop()
         discovery.stop()
         unregisterBatteryReceiver()
+        unregisterClipboardListener()
         connections.values.toList().forEach { it.close() }
         connections.clear()
         _state.update { it.copy(running = false) }
@@ -166,8 +396,10 @@ class DmonEngine(private val context: Context) {
 
     fun requestPair(deviceId: String) {
         val conn = connections[deviceId] ?: return
+        val ts = System.currentTimeMillis() / 1000L
+        pairingTimestamps[deviceId] = ts
         pairRequestedByMe.add(deviceId)
-        conn.send(Packet(Packet.TYPE_PAIR, JSONObject().put("pair", true).put("timestamp", System.currentTimeMillis() / 1000)))
+        conn.send(Packet(Packet.TYPE_PAIR, JSONObject().put("pair", true).put("timestamp", ts)))
         refreshPeers()
     }
 
@@ -176,8 +408,14 @@ class DmonEngine(private val context: Context) {
         saveTrusted(conn)
         pairRequestedByPeer.remove(deviceId)
         pairRequestedByMe.remove(deviceId)
-        conn.send(Packet(Packet.TYPE_PAIR, JSONObject().put("pair", true).put("timestamp", System.currentTimeMillis() / 1000)))
+        pairingTimestamps.remove(deviceId)
+        conn.send(Packet(Packet.TYPE_PAIR, JSONObject().put("pair", true)))
         sendBattery(conn)
+        mediaBridge.refresh()
+        mediaBridge.sendPlayerList()
+        if (_state.value.followPcTheme) {
+            conn.send(Packet(Packet.TYPE_DMON_THEME))
+        }
         addEvent("Paired with ${conn.peerIdentity.deviceName}")
         refreshPeers()
     }
@@ -186,6 +424,7 @@ class DmonEngine(private val context: Context) {
         val conn = connections[deviceId]
         pairRequestedByPeer.remove(deviceId)
         pairRequestedByMe.remove(deviceId)
+        pairingTimestamps.remove(deviceId)
         conn?.send(Packet(Packet.TYPE_PAIR, JSONObject().put("pair", false)))
         refreshPeers()
     }
@@ -238,6 +477,103 @@ class DmonEngine(private val context: Context) {
         connections[deviceId]?.sendFile(uri)
     }
 
+    fun ringPeer(deviceId: String) {
+        val conn = connections[deviceId] ?: return
+        conn.send(Packet(Packet.TYPE_FIND_PHONE))
+        addEvent("Ringing ${conn.peerIdentity.deviceName}")
+    }
+
+    fun sendMediaAction(deviceId: String, action: String) {
+        val conn = connections[deviceId] ?: return
+        val body = JSONObject().put("action", action)
+        val player = _state.value.remoteMedia.player
+        if (player.isNotBlank()) body.put("player", player)
+        conn.send(Packet(Packet.TYPE_MPRIS_REQUEST, body))
+    }
+
+    fun requestRemoteMedia(deviceId: String) {
+        val conn = connections[deviceId] ?: return
+        conn.send(Packet(Packet.TYPE_MPRIS_REQUEST, JSONObject().put("requestPlayerList", true)))
+    }
+
+    fun clearTransfers() {
+        transferPrefs.edit().remove("history").apply()
+        _state.update { it.copy(transfers = emptyList()) }
+    }
+
+    fun encryptionInfo(deviceId: String): String {
+        val conn = connections[deviceId]
+        val cert = conn?.peerCertificate ?: trustStore.get(deviceId)?.certificate ?: return "Unavailable"
+        return crypto.verificationKey(cert)
+    }
+
+    private fun recordTransfer(name: String, sizeBytes: Long, direction: String, deviceName: String, uri: String?) {
+        val rec = TransferRecord(
+            id = "${System.currentTimeMillis()}-${name.hashCode()}",
+            name = name,
+            sizeBytes = sizeBytes,
+            direction = direction,
+            deviceName = deviceName,
+            timestampMs = System.currentTimeMillis(),
+            uri = uri,
+        )
+        _state.update { state ->
+            val next = (listOf(rec) + state.transfers).take(100)
+            saveTransfers(next)
+            state.copy(transfers = next)
+        }
+    }
+
+    private fun loadTransfers() {
+        val raw = transferPrefs.getString("history", null) ?: return
+        runCatching {
+            val arr = org.json.JSONArray(raw)
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        TransferRecord(
+                            id = o.optString("id"),
+                            name = o.optString("name"),
+                            sizeBytes = o.optLong("size", 0L),
+                            direction = o.optString("dir", "received"),
+                            deviceName = o.optString("dev", "PC"),
+                            timestampMs = o.optLong("ts", 0L),
+                            uri = o.optString("uri").takeIf { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+            _state.update { it.copy(transfers = list) }
+        }
+    }
+
+    private fun saveTransfers(list: List<TransferRecord>) {
+        val arr = org.json.JSONArray()
+        for (r in list) {
+            arr.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("name", r.name)
+                    .put("size", r.sizeBytes)
+                    .put("dir", r.direction)
+                    .put("dev", r.deviceName)
+                    .put("ts", r.timestampMs)
+                    .put("uri", r.uri ?: ""),
+            )
+        }
+        transferPrefs.edit().putString("history", arr.toString()).apply()
+    }
+
+    private fun updateLocalBattery(intent: Intent?) {
+        intent ?: return
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        if (level >= 0) {
+            _state.update { it.copy(batteryPercent = ((level * 100) / scale).coerceIn(0, 100)) }
+        }
+    }
+
     private fun scheduleDiscoveryBurst() {
         retryJob?.cancel()
         retryJob = scope.launch {
@@ -267,6 +603,7 @@ class DmonEngine(private val context: Context) {
                     onPacket = ::handlePacket,
                     onClosed = ::handleClosed,
                     onLog = ::addEvent,
+                    onTransfer = ::recordTransfer,
                 )
                 if (conn != null) {
                     registerConnection(conn)
@@ -289,6 +626,7 @@ class DmonEngine(private val context: Context) {
                 onPacket = ::handlePacket,
                 onClosed = ::handleClosed,
                 onLog = ::addEvent,
+                onTransfer = ::recordTransfer,
             ) ?: return@launch
             registerConnection(conn)
         }
@@ -296,14 +634,23 @@ class DmonEngine(private val context: Context) {
 
     private fun registerConnection(conn: DeviceConnection) {
         val id = conn.peerIdentity.deviceId
-        val previous = connections.put(id, conn)
-        previous?.close()
+        val existing = connections[id]
+        if (existing != null && !existing.isClosed) {
+            conn.close()
+            return
+        }
+        connections[id] = conn
         conn.remoteAddress.hostAddress?.let { host ->
             trustStore.updateAddress(id, host, conn.peerIdentity.tcpPort)
         }
         conn.start()
         if (trustStore.isTrusted(id)) {
             sendBattery(conn)
+            mediaBridge.refresh()
+            mediaBridge.sendPlayerList()
+            if (_state.value.followPcTheme) {
+                conn.send(Packet(Packet.TYPE_DMON_THEME))
+            }
         }
         addEvent("Connected to ${conn.peerIdentity.deviceName}")
         refreshPeers()
@@ -329,15 +676,24 @@ class DmonEngine(private val context: Context) {
                 if (wantsPair) {
                     if (pairRequestedByMe.remove(id) || trustStore.isTrusted(id)) {
                         saveTrusted(conn)
+                        pairingTimestamps.remove(id)
                         sendBattery(conn)
+                        mediaBridge.refresh()
+                        mediaBridge.sendPlayerList()
+                        if (_state.value.followPcTheme) {
+                            conn.send(Packet(Packet.TYPE_DMON_THEME))
+                        }
                         addEvent("Paired with ${conn.peerIdentity.deviceName}")
                     } else {
+                        val ts = packet.body.optLong("timestamp", 0L)
+                        if (ts > 0L) pairingTimestamps[id] = ts
                         pairRequestedByPeer.add(id)
                         addEvent("Pair request from ${conn.peerIdentity.deviceName}")
                     }
                 } else {
                     pairRequestedByMe.remove(id)
                     pairRequestedByPeer.remove(id)
+                    pairingTimestamps.remove(id)
                     trustStore.remove(id)
                     addEvent("${conn.peerIdentity.deviceName} unpaired")
                 }
@@ -354,8 +710,8 @@ class DmonEngine(private val context: Context) {
 
             Packet.TYPE_CLIPBOARD -> {
                 val content = packet.stringOrNull("content") ?: return
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Dmon Plus", content))
+                lastClipboardText = content
+                clipboardManager.setPrimaryClip(ClipData.newPlainText("Dmon Plus", content))
                 addEvent("Clipboard updated from ${conn.peerIdentity.deviceName}")
             }
 
@@ -370,33 +726,135 @@ class DmonEngine(private val context: Context) {
             }
 
             Packet.TYPE_FIND_PHONE -> {
+                if (!isPluginEnabled("ring")) return
                 ringPhone()
                 showNotification("Find phone", "${conn.peerIdentity.deviceName} is ringing this phone")
                 addEvent("Ringing phone")
+            }
+
+            Packet.TYPE_MPRIS_REQUEST -> {
+                if (isPluginEnabled("phone-media")) mediaBridge.handleRequest(packet)
+            }
+
+            Packet.TYPE_MPRIS -> {
+                if (!isPluginEnabled("media-control")) return
+                val player = packet.stringOrNull("player")
+                    ?: packet.stringList("playerList").firstOrNull()
+                    ?: _state.value.remoteMedia.player
+                val title = packet.stringOrNull("title") ?: packet.stringOrNull("nowPlaying") ?: _state.value.remoteMedia.title
+                val artist = packet.stringOrNull("artist") ?: _state.value.remoteMedia.artist
+                val playing = if (packet.body.has("isPlaying")) packet.body.optBoolean("isPlaying") else _state.value.remoteMedia.isPlaying
+                _state.update {
+                    it.copy(remoteMedia = RemoteMediaState(player = player, title = title, artist = artist, isPlaying = playing))
+                }
+            }
+
+            Packet.TYPE_SYSTEMVOLUME -> {
+                if (!isPluginEnabled("desktop-volume")) return
+                val sinks = packet.body.optJSONArray("sinkList")
+                if (sinks != null && sinks.length() > 0) {
+                    val chosen = (0 until sinks.length()).map { sinks.getJSONObject(it) }
+                        .firstOrNull { it.optBoolean("enabled", false) } ?: sinks.getJSONObject(0)
+                    _state.update {
+                        it.copy(
+                            desktopVolume = DesktopVolumeState(
+                                name = chosen.optString("name"),
+                                volume = chosen.optInt("volume", 50),
+                                maxVolume = chosen.optInt("maxVolume", 100).coerceAtLeast(1),
+                                muted = chosen.optBoolean("muted", false),
+                            ),
+                        )
+                    }
+                } else if (packet.body.has("name")) {
+                    val current = _state.value.desktopVolume
+                    _state.update {
+                        it.copy(
+                            desktopVolume = DesktopVolumeState(
+                                name = packet.body.optString("name", current.name),
+                                volume = packet.body.optInt("volume", current.volume),
+                                maxVolume = current.maxVolume,
+                                muted = packet.body.optBoolean("muted", current.muted),
+                            ),
+                        )
+                    }
+                }
             }
 
             Packet.TYPE_DMON_THEME -> applyThemePacket(packet.body)
         }
     }
 
-    private fun applyThemePacket(body: JSONObject) {
-        fun parseHex(key: String, fallback: Long): Long {
-            val raw = body.optString(key).trim().removePrefix("#")
-            return when (raw.length) {
-                6 -> ("FF$raw").toLongOrNull(16) ?: fallback
-                8 -> raw.toLongOrNull(16) ?: fallback
-                else -> fallback
+    fun setTheme(theme: DmonThemeColors) {
+        themePrefs.edit().putString("theme_name", theme.name).putBoolean("follow_pc", false).apply()
+        _state.update { it.copy(theme = theme, followPcTheme = false) }
+    }
+
+    fun setFollowPcTheme(enabled: Boolean) {
+        themePrefs.edit().putBoolean("follow_pc", enabled).apply()
+        _state.update { it.copy(followPcTheme = enabled) }
+        if (enabled) {
+            for (conn in connections.values) {
+                if (trustStore.isTrusted(conn.peerIdentity.deviceId)) {
+                    conn.send(Packet(Packet.TYPE_DMON_THEME))
+                }
             }
         }
+    }
+
+    private fun loadThemePreference() {
+        val follow = themePrefs.getBoolean("follow_pc", true)
+        val savedName = themePrefs.getString("theme_name", null)
+        val found = org.dmon.plus.ui.DmonThemes.firstOrNull { it.name == savedName }
+        _state.update {
+            it.copy(
+                theme = found ?: it.theme,
+                followPcTheme = follow,
+            )
+        }
+    }
+
+    private fun applyThemePacket(body: JSONObject) {
+        if (!_state.value.followPcTheme) return
+        val source = when {
+            body.has("colors") -> body.optJSONObject("colors") ?: body
+            body.has("theme") -> {
+                val raw = body.optString("theme")
+                runCatching { JSONObject(raw) }.getOrNull()?.let { it.optJSONObject("colors") ?: it } ?: body
+            }
+            else -> body
+        }
+        val modeSource = body.optJSONObject("theme")
+            ?: runCatching { JSONObject(body.optString("theme")) }.getOrNull()
+            ?: body
+        fun parseHex(keys: List<String>, fallback: Long): Long {
+            for (key in keys) {
+                val raw = source.optString(key).trim().removePrefix("#")
+                val parsed = when (raw.length) {
+                    6 -> ("FF$raw").toLongOrNull(16)
+                    8 -> raw.toLongOrNull(16)
+                    else -> null
+                }
+                if (parsed != null) return parsed
+            }
+            return fallback
+        }
         val current = _state.value.theme
+        val mode = modeSource.optString("mode", if (current.isDark) "dark" else "light")
+        val themeName = modeSource.optString("name", current.name).ifBlank { current.name }
         _state.update {
             it.copy(
                 theme = DmonThemeColors(
-                    bg = parseHex("bg", current.bg),
-                    surface = parseHex("surface", current.surface),
-                    accent = parseHex("accent", current.accent),
-                    text = parseHex("text", current.text),
-                    muted = parseHex("muted", current.muted),
+                    name = themeName,
+                    isDark = mode != "light",
+                    bg = parseHex(listOf("bg0", "bg"), current.bg),
+                    bg1 = parseHex(listOf("bg1", "bg"), current.bg1),
+                    surface = parseHex(listOf("surface"), current.surface),
+                    elevated = parseHex(listOf("elevated", "surface"), current.elevated),
+                    border = parseHex(listOf("border"), current.border),
+                    fg = parseHex(listOf("fg", "text"), current.fg),
+                    fg2 = parseHex(listOf("fg2", "fg3", "muted"), current.fg2),
+                    accent = parseHex(listOf("accent"), current.accent),
+                    onAccent = parseHex(listOf("on_accent"), current.onAccent),
                 ),
             )
         }
@@ -494,7 +952,7 @@ class DmonEngine(private val context: Context) {
                     online = true,
                     pairRequestedByMe = pairRequestedByMe.contains(id),
                     pairRequestedByPeer = pairRequestedByPeer.contains(id),
-                    verificationKey = crypto.verificationKey(conn.peerCertificate),
+                    verificationKey = crypto.verificationKey(conn.peerCertificate, pairingTimestamps[id]),
                 )
             }
         }
@@ -503,8 +961,17 @@ class DmonEngine(private val context: Context) {
     }
 
     private fun addEvent(message: String) {
+        val alert = AlertRecord(
+            id = "${System.currentTimeMillis()}-${message.hashCode()}",
+            title = message,
+            detail = "",
+            timestampMs = System.currentTimeMillis(),
+        )
         _state.update { state ->
-            state.copy(events = (listOf(message) + state.events).take(20))
+            state.copy(
+                events = (listOf(message) + state.events).take(20),
+                alerts = (listOf(alert) + state.alerts).take(50),
+            )
         }
     }
 
@@ -518,6 +985,20 @@ class DmonEngine(private val context: Context) {
         if (!batteryReceiverRegistered) return
         runCatching { context.unregisterReceiver(batteryReceiver) }
         batteryReceiverRegistered = false
+    }
+
+    private fun registerClipboardListener() {
+        if (clipboardListenerRegistered) return
+        runCatching {
+            clipboardManager.addPrimaryClipChangedListener(clipboardListener)
+            clipboardListenerRegistered = true
+        }
+    }
+
+    private fun unregisterClipboardListener() {
+        if (!clipboardListenerRegistered) return
+        runCatching { clipboardManager.removePrimaryClipChangedListener(clipboardListener) }
+        clipboardListenerRegistered = false
     }
 
     companion object {
