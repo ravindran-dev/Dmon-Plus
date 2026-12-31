@@ -68,6 +68,14 @@ data class AlertRecord(
     val timestampMs: Long,
 )
 
+data class ClipboardEntry(
+    val id: String,
+    val text: String,
+    val direction: String, // "sent" or "received"
+    val deviceName: String,
+    val timestampMs: Long,
+)
+
 data class RemoteMediaState(
     val player: String = "",
     val title: String = "",
@@ -100,6 +108,7 @@ data class EngineUiState(
     val running: Boolean = false,
     val peers: List<PeerUiState> = emptyList(),
     val transfers: List<TransferRecord> = emptyList(),
+    val clipboardHistory: List<ClipboardEntry> = emptyList(),
     val alerts: List<AlertRecord> = emptyList(),
     val customHosts: List<String> = emptyList(),
     val theme: DmonThemeColors = DmonThemeColors(),
@@ -140,6 +149,7 @@ class DmonEngine(private val context: Context) {
         for (conn in connections.values) {
             if (trustStore.isTrusted(conn.peerIdentity.deviceId)) {
                 conn.send(Packet(Packet.TYPE_CLIPBOARD, JSONObject().put("content", text)))
+                recordClipboard(text, "sent", conn.peerIdentity.deviceName)
             }
         }
     }
@@ -457,7 +467,33 @@ class DmonEngine(private val context: Context) {
             return
         }
         if (conn.send(Packet(Packet.TYPE_CLIPBOARD, JSONObject().put("content", content)))) {
+            lastClipboardText = content
+            recordClipboard(content, "sent", conn.peerIdentity.deviceName)
             addEvent("Clipboard sent to ${conn.peerIdentity.deviceName}")
+        }
+    }
+
+    fun copyToLocalClipboard(text: String) {
+        lastClipboardText = text
+        clipboardManager.setPrimaryClip(ClipData.newPlainText("Dmon Plus", text))
+        addEvent("Copied to phone clipboard")
+    }
+
+    fun clearClipboardHistory() {
+        _state.update { it.copy(clipboardHistory = emptyList()) }
+    }
+
+    private fun recordClipboard(text: String, direction: String, deviceName: String) {
+        val entry = ClipboardEntry(
+            id = "${System.currentTimeMillis()}-${text.hashCode()}",
+            text = text,
+            direction = direction,
+            deviceName = deviceName,
+            timestampMs = System.currentTimeMillis(),
+        )
+        _state.update { state ->
+            val filtered = state.clipboardHistory.filterNot { it.text == text && it.direction == direction }
+            state.copy(clipboardHistory = (listOf(entry) + filtered).take(40))
         }
     }
 
@@ -727,6 +763,7 @@ class DmonEngine(private val context: Context) {
                 val content = packet.stringOrNull("content") ?: return
                 lastClipboardText = content
                 clipboardManager.setPrimaryClip(ClipData.newPlainText("Dmon Plus", content))
+                recordClipboard(content, "received", conn.peerIdentity.deviceName)
                 addEvent("Clipboard updated from ${conn.peerIdentity.deviceName}")
             }
 

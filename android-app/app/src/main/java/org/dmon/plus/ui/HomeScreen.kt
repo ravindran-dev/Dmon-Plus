@@ -96,6 +96,9 @@ fun HomeScreen(
     onPing: (String) -> Unit,
     onRing: (String) -> Unit,
     onSendClipboard: (String) -> Unit,
+    onSendClipboardText: (String, String) -> Unit,
+    onCopyClipboard: (String) -> Unit,
+    onClearClipboard: () -> Unit,
     onSendLink: (String, String) -> Unit,
     onPickFile: (String) -> Unit,
     onOpenTransfer: (TransferRecord) -> Unit,
@@ -122,6 +125,7 @@ fun HomeScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
     var showMediaDialog by remember { mutableStateOf(false) }
+    var showClipboardDialog by remember { mutableStateOf(false) }
     var showPermissionsDialog by remember { mutableStateOf(false) }
     var showEncryptionDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
@@ -312,7 +316,7 @@ fun HomeScreen(
                         onAccept = { activePeer?.let { onAccept(it.id) } },
                         onReject = { activePeer?.let { onReject(it.id) } },
                         onPickFile = { activePeer?.let { onPickFile(it.id) } },
-                        onClipboard = { activePeer?.let { onSendClipboard(it.id) } },
+                        onClipboard = { showClipboardDialog = true },
                         onOpenMedia = {
                             activePeer?.let {
                                 onRequestMedia(it.id)
@@ -380,6 +384,20 @@ fun HomeScreen(
             onAccept = onAccept,
             onReject = onReject,
             onDiscover = onDiscover,
+        )
+    }
+
+    if (showClipboardDialog) {
+        ClipboardDialog(
+            entries = state.clipboardHistory,
+            autoSync = state.pluginPrefs["clipboard"] ?: true,
+            peer = activePeer,
+            onToggleAutoSync = { onTogglePlugin("clipboard", it) },
+            onSendCurrent = { activePeer?.let { onSendClipboard(it.id) } },
+            onSendText = { text -> activePeer?.let { onSendClipboardText(it.id, text) } },
+            onCopy = onCopyClipboard,
+            onClear = onClearClipboard,
+            onDismiss = { showClipboardDialog = false },
         )
     }
 
@@ -1270,6 +1288,82 @@ private fun PairDialog(
         },
         confirmButton = { TextButton(onClick = onDiscover) { Text("Rescan", color = cs.primary) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close", color = cs.onSurfaceVariant) } },
+    )
+}
+
+@Composable
+private fun ClipboardDialog(
+    entries: List<org.dmon.plus.net.ClipboardEntry>,
+    autoSync: Boolean,
+    peer: PeerUiState?,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onSendCurrent: () -> Unit,
+    onSendText: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = cs.surface,
+        titleContentColor = cs.onSurface,
+        textContentColor = cs.onSurface,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("Clipboard", color = cs.onSurface, modifier = Modifier.weight(1f))
+                if (entries.isNotEmpty()) {
+                    TextButton(onClick = onClear) { Text("Clear", color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("2-way auto-sync", style = MaterialTheme.typography.bodySmall, color = cs.onSurface, modifier = Modifier.weight(1f))
+                    Switch(checked = autoSync, onCheckedChange = onToggleAutoSync)
+                }
+                Button(
+                    onClick = onSendCurrent,
+                    enabled = peer?.online == true && peer.paired,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
+                ) { Text("Send current clipboard") }
+                HorizontalDivider(color = cs.outline.copy(alpha = 0.5f))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(210.dp)) {
+                    if (entries.isEmpty()) {
+                        item {
+                            Text("Clipboard history appears here.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    } else {
+                        items(entries, key = { it.id }) { entry ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = cs.surfaceVariant,
+                                contentColor = cs.onSurface,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text(entry.text, style = MaterialTheme.typography.bodySmall, color = cs.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "${formatTime(entry.timestampMs)} · ${if (entry.direction == "received") "From" else "To"} ${entry.deviceName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = { onCopy(entry.text) }) { Text("Copy", color = cs.primary, style = MaterialTheme.typography.labelSmall) }
+                                        TextButton(onClick = { onSendText(entry.text) }) { Text("Send", color = cs.primary, style = MaterialTheme.typography.labelSmall) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done", color = cs.primary) } },
     )
 }
 

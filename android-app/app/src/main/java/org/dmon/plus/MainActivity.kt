@@ -69,6 +69,9 @@ class MainActivity : ComponentActivity() {
                     onPing = engine::ping,
                     onRing = engine::ringPeer,
                     onSendClipboard = { id -> engine.sendClipboard(id) },
+                    onSendClipboardText = { id, text -> engine.sendClipboard(id, text) },
+                    onCopyClipboard = engine::copyToLocalClipboard,
+                    onClearClipboard = engine::clearClipboardHistory,
                     onSendLink = engine::sendLink,
                     onPickFile = { id ->
                         pendingFilePeerId = id
