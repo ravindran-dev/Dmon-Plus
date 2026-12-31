@@ -166,6 +166,8 @@ class PhoneMediaBridge:
         self.announced_startup = False
         self.started_at = time.monotonic()
         self.last_probe_at = 0.0
+        self.last_media_refresh_at = 0.0
+        self.paused_since = None
         self.seen_transfer_ids = self._load_transfer_ids()
         self.probed_gateways = set()
 
@@ -432,6 +434,7 @@ class PhoneMediaBridge:
                 break
 
         if not chosen:
+            self.paused_since = None
             if self.owner_id:
                 self.status = "Stopped"
                 self.title = ""
@@ -443,11 +446,27 @@ class PhoneMediaBridge:
 
         dev_id, props = chosen
         self.device_id = dev_id
+        now = time.monotonic()
+        if now - self.last_media_refresh_at >= 5.0:
+            self.last_media_refresh_at = now
+            self._call(f"{ROOT}/devices/{dev_id}/mprisremote", MPRIS_REMOTE_IFACE, "requestPlayerList")
         player = str(props.get("player") or (props.get("playerList") or [""])[0])
         title = str(props.get("title") or props.get("nowPlaying") or "")
         artist = str(props.get("artist") or "")
         album = str(props.get("album") or "")
         is_playing = bool(props.get("isPlaying", False))
+        if is_playing:
+            self.paused_since = None
+        elif self.paused_since is None:
+            self.paused_since = now
+        if not is_playing and self.paused_since is not None and (now - self.paused_since >= 15.0):
+            if self.owner_id:
+                self.status = "Stopped"
+                self.title = ""
+                self.artist = ""
+                self._emit_changed()
+                self._unexport()
+            return True
         status = "Playing" if is_playing else "Paused"
         length_us = int(props.get("length", 0) or 0) * 1000
         pos_ms = int(props.get("position", 0) or 0)
