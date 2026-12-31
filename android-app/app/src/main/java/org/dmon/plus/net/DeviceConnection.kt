@@ -64,8 +64,12 @@ class DeviceConnection(
                     writer.write(packet.serialize())
                     writer.flush()
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Normal shutdown/replace.
             } catch (e: Exception) {
-                Log.w("DmonConn", "Send failed for ${peerIdentity.deviceName}: ${e.message}")
+                if (!isClosed) {
+                    Log.w("DmonConn", "Send failed for ${peerIdentity.deviceName}: ${e.message}")
+                }
                 close()
             }
         }

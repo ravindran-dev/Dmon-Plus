@@ -574,13 +574,21 @@ class DmonEngine(private val context: Context) {
         }
     }
 
+    private fun allPairedOnline(): Boolean {
+        val trusted = trustStore.all()
+        return trusted.isNotEmpty() && trusted.all { peer ->
+            connections[peer.id]?.let { !it.isClosed } == true
+        }
+    }
+
     private fun scheduleDiscoveryBurst() {
         retryJob?.cancel()
+        if (allPairedOnline()) return
         retryJob = scope.launch {
             discovery.broadcast()
-            for (delayMs in longArrayOf(1_500L, 4_000L, 8_000L, 15_000L)) {
+            for (delayMs in longArrayOf(2_000L, 5_000L, 10_000L, 20_000L)) {
                 delay(delayMs)
-                if (!_state.value.running) return@launch
+                if (!_state.value.running || allPairedOnline()) return@launch
                 discovery.broadcast()
             }
         }
@@ -606,7 +614,7 @@ class DmonEngine(private val context: Context) {
                     onTransfer = ::recordTransfer,
                 )
                 if (conn != null) {
-                    registerConnection(conn)
+                    registerConnection(conn, replaceExisting = false)
                 }
             } finally {
                 connecting.remove(identity.deviceId)
@@ -628,18 +636,23 @@ class DmonEngine(private val context: Context) {
                 onLog = ::addEvent,
                 onTransfer = ::recordTransfer,
             ) ?: return@launch
-            registerConnection(conn)
+            registerConnection(conn, replaceExisting = true)
         }
     }
 
-    private fun registerConnection(conn: DeviceConnection) {
+    private fun registerConnection(conn: DeviceConnection, replaceExisting: Boolean = false) {
         val id = conn.peerIdentity.deviceId
         val existing = connections[id]
         if (existing != null && !existing.isClosed) {
-            conn.close()
-            return
+            if (!replaceExisting) {
+                conn.close()
+                return
+            }
+            connections.remove(id, existing)
+            existing.close()
         }
         connections[id] = conn
+        retryJob?.cancel()
         conn.remoteAddress.hostAddress?.let { host ->
             trustStore.updateAddress(id, host, conn.peerIdentity.tcpPort)
         }
@@ -652,7 +665,9 @@ class DmonEngine(private val context: Context) {
                 conn.send(Packet(Packet.TYPE_DMON_THEME))
             }
         }
-        addEvent("Connected to ${conn.peerIdentity.deviceName}")
+        if (existing == null || existing.isClosed) {
+            addEvent("Connected to ${conn.peerIdentity.deviceName}")
+        }
         refreshPeers()
     }
 
