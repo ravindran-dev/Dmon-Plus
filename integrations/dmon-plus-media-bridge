@@ -178,7 +178,7 @@ class PhoneMediaBridge:
                 if not tid or tid in self.seen_transfer_ids:
                     continue
                 self.seen_transfer_ids.add(tid)
-                if item.get("direction") != "received":
+                if item.get("direction") != "received" or item.get("state") == "error":
                     continue
                 name = str(item.get("name") or "File")
                 path = str(item.get("path") or "")
@@ -198,17 +198,18 @@ class PhoneMediaBridge:
                         "-a", "Dmon Plus",
                         "-i", "document-save",
                         "--wait",
+                        "--action=default=Open file",
                         "--action=open=Open file",
                         "--action=folder=Open folder",
                         f"Received {name}",
-                        f"Saved to {folder}",
+                        f"Click to open in {folder}",
                     ],
                     capture_output=True,
                     text=True,
-                    timeout=120,
+                    timeout=300,
                 )
                 choice = (res.stdout or "").strip()
-                if choice == "open" and Path(path).exists():
+                if choice in ("default", "open") and Path(path).exists():
                     subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 elif choice == "folder" and Path(folder).is_dir():
                     subprocess.Popen(["xdg-open", folder], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
