@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MIT
 package org.dmon.plus.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -1368,6 +1374,40 @@ private fun ClipboardDialog(
 }
 
 @Composable
+private fun MediaWaveBars(isPlaying: Boolean, color: Color, mutedColor: Color, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "media_waves")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
+        label = "wave_phase",
+    )
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val barCount = 9
+        for (i in 0 until barCount) {
+            val h = if (isPlaying) {
+                val v = kotlin.math.sin((phase + i * 0.72f).toDouble()).toFloat() * 0.5f + 0.5f
+                val w = kotlin.math.cos((phase * 0.6f + i * 1.1f).toDouble()).toFloat() * 0.5f + 0.5f
+                (8f + (v * 0.65f + w * 0.35f) * 26f).dp
+            } else {
+                6.dp
+            }
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(h)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (isPlaying) color else mutedColor.copy(alpha = 0.55f)),
+            )
+        }
+    }
+}
+
+@Composable
 private fun MediaDialog(
     media: org.dmon.plus.net.RemoteMediaState,
     volume: org.dmon.plus.net.DesktopVolumeState,
@@ -1378,47 +1418,165 @@ private fun MediaDialog(
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val pct = ((volume.volume * 100f) / volume.maxVolume.coerceAtLeast(1)).toInt().coerceIn(0, 100)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = cs.surface,
         titleContentColor = cs.onSurface,
         textContentColor = cs.onSurface,
-        title = { Text("PC media & volume", color = cs.onSurface) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (media.isPlaying) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.5f)),
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    if (media.title.isNotBlank()) media.title else "Nothing playing on ${peer?.name ?: "PC"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurface,
+                    text = media.player.ifBlank { peer?.name ?: "PC" }.uppercase(Locale.getDefault()),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                if (media.artist.isNotBlank()) {
-                    Text(media.artist, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { onAction("Previous") }, modifier = Modifier.weight(1f), border = BorderStroke(1.dp, cs.outline)) {
-                        Text("Prev", color = cs.onSurface)
+                Text(
+                    text = if (media.isPlaying) "Playing" else "Paused",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
+                // Hero card with live wave bars + clean ellipsis title/artist
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = cs.surfaceVariant,
+                    border = BorderStroke(1.dp, cs.outline.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(cs.primary.copy(alpha = 0.14f))
+                                .border(1.dp, cs.primary.copy(alpha = 0.30f), RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MediaWaveBars(
+                                isPlaying = media.isPlaying,
+                                color = cs.primary,
+                                mutedColor = cs.onSurfaceVariant,
+                                modifier = Modifier.height(34.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = media.title.ifBlank { "Nothing playing" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontSize = 15.sp,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = media.artist.ifBlank { peer?.name ?: "Desktop media" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    Button(
-                        onClick = { onAction("PlayPause") },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
-                    ) { Text(if (media.isPlaying) "Pause" else "Play") }
-                    OutlinedButton(onClick = { onAction("Next") }, modifier = Modifier.weight(1f), border = BorderStroke(1.dp, cs.outline)) {
-                        Text("Next", color = cs.onSurface)
+                }
+
+                // Icon transport controls
+                Row(
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.surfaceVariant,
+                        border = BorderStroke(1.dp, cs.outline.copy(alpha = 0.6f)),
+                        modifier = Modifier.size(48.dp).clickable { onAction("Previous") },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            IconPrev(cs.onSurface, Modifier.size(20.dp))
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.primary,
+                        modifier = Modifier.size(62.dp).clickable { onAction("PlayPause") },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (media.isPlaying) {
+                                IconPause(cs.onPrimary, Modifier.size(24.dp))
+                            } else {
+                                IconPlay(cs.onPrimary, Modifier.size(24.dp))
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.surfaceVariant,
+                        border = BorderStroke(1.dp, cs.outline.copy(alpha = 0.6f)),
+                        modifier = Modifier.size(48.dp).clickable { onAction("Next") },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            IconNext(cs.onSurface, Modifier.size(20.dp))
+                        }
                     }
                 }
+
                 HorizontalDivider(color = cs.outline.copy(alpha = 0.5f))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("PC Volume", style = MaterialTheme.typography.bodySmall, color = cs.onSurface, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onToggleMute) {
-                        Text(if (volume.muted) "Unmute" else "Mute", color = cs.primary, style = MaterialTheme.typography.labelSmall)
+
+                // Volume row with icon button, percentage, and slider
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onToggleMute),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            IconVolume(if (volume.muted) cs.onSurfaceVariant else cs.primary, volume.muted, Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (volume.muted) "Muted" else "PC Volume",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "$pct%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (volume.muted) cs.onSurfaceVariant else cs.primary,
+                            maxLines = 1,
+                        )
                     }
+                    Slider(
+                        value = volume.volume.toFloat(),
+                        onValueChange = { onSetVolume(it.toInt()) },
+                        valueRange = 0f..volume.maxVolume.toFloat(),
+                    )
                 }
-                Slider(
-                    value = volume.volume.toFloat(),
-                    onValueChange = { onSetVolume(it.toInt()) },
-                    valueRange = 0f..volume.maxVolume.toFloat(),
-                )
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done", color = cs.primary) } },

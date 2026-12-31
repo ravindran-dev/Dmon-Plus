@@ -197,3 +197,72 @@ fun IconChevronDown(color: Color, modifier: Modifier = Modifier) = Canvas(modifi
     }
     drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
+
+@Composable
+fun IconPlay(color: Color, modifier: Modifier = Modifier) = Canvas(modifier) {
+    val p = Path().apply {
+        moveTo(size.width * 0.28f, size.height * 0.18f)
+        lineTo(size.width * 0.82f, size.height * 0.50f)
+        lineTo(size.width * 0.28f, size.height * 0.82f)
+        close()
+    }
+    drawPath(p, color)
+}
+
+@Composable
+fun IconPause(color: Color, modifier: Modifier = Modifier) = Canvas(modifier) {
+    val w = size.width * 0.18f
+    val h = size.height * 0.64f
+    val y = size.height * 0.18f
+    val r = CornerRadius(w * 0.35f)
+    drawRoundRect(color, Offset(size.width * 0.24f, y), Size(w, h), r)
+    drawRoundRect(color, Offset(size.width * 0.58f, y), Size(w, h), r)
+}
+
+@Composable
+fun IconPrev(color: Color, modifier: Modifier = Modifier) = Canvas(modifier) {
+    val barW = size.width * 0.11f
+    drawRoundRect(color, Offset(size.width * 0.20f, size.height * 0.22f), Size(barW, size.height * 0.56f), CornerRadius(barW * 0.4f))
+    val p = Path().apply {
+        moveTo(size.width * 0.78f, size.height * 0.22f)
+        lineTo(size.width * 0.36f, size.height * 0.50f)
+        lineTo(size.width * 0.78f, size.height * 0.78f)
+        close()
+    }
+    drawPath(p, color)
+}
+
+@Composable
+fun IconNext(color: Color, modifier: Modifier = Modifier) = Canvas(modifier) {
+    val barW = size.width * 0.11f
+    drawRoundRect(color, Offset(size.width * 0.69f, size.height * 0.22f), Size(barW, size.height * 0.56f), CornerRadius(barW * 0.4f))
+    val p = Path().apply {
+        moveTo(size.width * 0.22f, size.height * 0.22f)
+        lineTo(size.width * 0.64f, size.height * 0.50f)
+        lineTo(size.width * 0.22f, size.height * 0.78f)
+        close()
+    }
+    drawPath(p, color)
+}
+
+@Composable
+fun IconVolume(color: Color, muted: Boolean, modifier: Modifier = Modifier) = Canvas(modifier) {
+    val sw = size.minDimension * 0.085f
+    val speaker = Path().apply {
+        moveTo(size.width * 0.16f, size.height * 0.38f)
+        lineTo(size.width * 0.32f, size.height * 0.38f)
+        lineTo(size.width * 0.50f, size.height * 0.22f)
+        lineTo(size.width * 0.50f, size.height * 0.78f)
+        lineTo(size.width * 0.32f, size.height * 0.62f)
+        lineTo(size.width * 0.16f, size.height * 0.62f)
+        close()
+    }
+    drawPath(speaker, color)
+    if (muted) {
+        drawLine(color, Offset(size.width * 0.62f, size.height * 0.36f), Offset(size.width * 0.86f, size.height * 0.64f), sw, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.86f, size.height * 0.36f), Offset(size.width * 0.62f, size.height * 0.64f), sw, StrokeCap.Round)
+    } else {
+        drawArc(color, -45f, 90f, false, Offset(size.width * 0.44f, size.height * 0.32f), Size(size.width * 0.26f, size.height * 0.36f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawArc(color, -45f, 90f, false, Offset(size.width * 0.46f, size.height * 0.20f), Size(size.width * 0.40f, size.height * 0.60f), style = Stroke(sw, cap = StrokeCap.Round))
+    }
+}
