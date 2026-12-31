@@ -1472,3 +1472,131 @@ index f0e5607..6f2bd4d 100644
  Comment=Notifications from your devices
  Comment[ar]=الإشعارات من أجهزتك
  Comment[az]=Cihazlarınızdan bildirişlər
+--- a/core/backends/lan/lanlinkprovider.h
++++ b/core/backends/lan/lanlinkprovider.h
+@@ -100,6 +100,8 @@
+     QMap<QString, qint64> m_lastConnectionTime;
+     const bool m_testMode;
+     QTimer m_combineNetworkChangeTimer;
++    QTimer m_discoveryRetryTimer;
++    int m_discoveryRetryCount = 0;
+ 
+     bool m_disabled;
+ 
+--- a/core/backends/lan/lanlinkprovider.cpp
++++ b/core/backends/lan/lanlinkprovider.cpp
+@@ -70,10 +70,23 @@
+     }
+ #endif
+ 
+-    m_combineNetworkChangeTimer.setInterval(0); // increase this if waiting a single event-loop iteration is not enough
++    m_combineNetworkChangeTimer.setInterval(300); // give DHCP/multicast routes a moment to settle
+     m_combineNetworkChangeTimer.setSingleShot(true);
+     connect(&m_combineNetworkChangeTimer, &QTimer::timeout, this, &LanLinkProvider::debouncedOnNetworkChange);
+ 
++    m_discoveryRetryTimer.setSingleShot(true);
++    connect(&m_discoveryRetryTimer, &QTimer::timeout, this, [this]() {
++        if (m_disabled || !m_server->isListening()) {
++            return;
++        }
++        broadcastUdpIdentityPacket();
++        m_mdnsDiscovery->onNetworkChange();
++        static constexpr int kRetryDelaysMs[] = {1500, 4000, 8000};
++        if (m_discoveryRetryCount < int(sizeof(kRetryDelaysMs) / sizeof(kRetryDelaysMs[0]))) {
++            m_discoveryRetryTimer.start(kRetryDelaysMs[m_discoveryRetryCount++]);
++        }
++    });
++
+     connect(&m_udpSocket, &QIODevice::readyRead, this, &LanLinkProvider::udpBroadcastReceived);
+ 
+     m_server->setProxy(QNetworkProxy::NoProxy);
+@@ -150,6 +163,9 @@
+ 
+     m_mdnsDiscovery->onStart();
+ 
++    m_discoveryRetryCount = 1;
++    m_discoveryRetryTimer.start(1500);
++
+     qCDebug(KDECONNECT_CORE) << "LanLinkProvider started";
+ }
+ 
+@@ -158,6 +174,8 @@
+     if (m_disabled) {
+         return;
+     }
++    m_discoveryRetryTimer.stop();
++    m_discoveryRetryCount = 0;
+     m_mdnsDiscovery->onStop();
+     m_udpSocket.close();
+     m_server->close();
+@@ -191,6 +209,9 @@
+ 
+     broadcastUdpIdentityPacket();
+     m_mdnsDiscovery->onNetworkChange();
++
++    m_discoveryRetryCount = 1;
++    m_discoveryRetryTimer.start(1500);
+ }
+ 
+ void LanLinkProvider::broadcastUdpIdentityPacket()
+@@ -238,8 +259,13 @@
+                 QHostAddress sourceAddress = ifaceAddress.ip();
+                 if (sourceAddress.protocol() == QAbstractSocket::IPv4Protocol && sourceAddress != QHostAddress::LocalHost) {
+                     qCDebug(KDECONNECT_CORE) << "Broadcasting as" << sourceAddress;
++                    QList<QHostAddress> ifaceAddresses = addresses;
++                    const QHostAddress subnetBroadcast = ifaceAddress.broadcast();
++                    if (!subnetBroadcast.isNull() && !ifaceAddresses.contains(subnetBroadcast) && ifaceAddresses.contains(QHostAddress::Broadcast)) {
++                        ifaceAddresses.append(subnetBroadcast);
++                    }
+                     sendSocket.bind(sourceAddress);
+-                    sendUdpIdentityPacket(sendSocket, addresses);
++                    sendUdpIdentityPacket(sendSocket, ifaceAddresses);
+                     sendSocket.close();
+                 }
+             }
+--- a/core/backends/lan/mdnsh_wrapper.cpp
++++ b/core/backends/lan/mdnsh_wrapper.cpp
+@@ -221,7 +221,9 @@
+ 
+             static char buffer[2048];
+             size_t num_records = mdns_query_recv(socket, buffer, sizeof(buffer), query_callback, (void *)&discoveredService, 0);
+-            Q_UNUSED(num_records);
++            if (num_records == 0 || discoveredService.address.isNull()) {
++                return;
++            }
+ 
+             // qCDebug(KDECONNECT_CORE) << "Discovered service" << discoveredService.name << "at" << discoveredService.address << "in" <<  num_records <<
+             // "records via socket" << socket;
+@@ -723,10 +725,16 @@
+ 
+ void Announcer::stopListeningForQueries()
+ {
+-    delete socketNotifier;
+-    socketNotifier = nullptr;
+-    delete socketNotifierV6;
+-    socketNotifierV6 = nullptr;
++    if (socketNotifier) {
++        mdns_socket_close(socketNotifier->socket());
++        delete socketNotifier;
++        socketNotifier = nullptr;
++    }
++    if (socketNotifierV6) {
++        mdns_socket_close(socketNotifierV6->socket());
++        delete socketNotifierV6;
++        socketNotifierV6 = nullptr;
++    }
+ }
+ 
+ void Announcer::sendMulticastAnnounce(bool isGoodbye)
+--- a/core/backends/lan/mdnshdiscovery.cpp
++++ b/core/backends/lan/mdnshdiscovery.cpp
+@@ -33,6 +33,9 @@
+         //       to send the TCP connection to us, since we already have all the
+         //       info we need to start a connection (ip, port, device id and protocol
+         //       version) and the remaining identity info is exchanged later.
++        if (service.address.isNull()) {
++            return;
++        }
+         lanLinkProvider->sendUdpIdentityPacket(QList<QHostAddress>{service.address});
+         qCDebug(KDECONNECT_CORE) << "Discovered" << service.name << "at" << service.address;
+     });
