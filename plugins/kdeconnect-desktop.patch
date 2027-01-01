@@ -431,48 +431,9 @@ diff --git a/plugins/notifications/notification.cpp b/plugins/notifications/noti
 index f6843f5..baa8c1e 100644
 --- a/plugins/notifications/notification.cpp
 +++ b/plugins/notifications/notification.cpp
-@@ -79,68 +79,12 @@ void Notification::createKNotification(const NetworkPacket &np)
-                                 true); // This means the notification won't be deleted automatically, but only with KNotifications 5.81
-     }
- 
--    const bool supportsMarkup = NotificationServerInfo::instance().supportedHints().testFlag(NotificationServerInfo::BODY_MARKUP);
--
--    QString ticker = m_ticker;
--    QString title = m_title;
--    QString text = isConversation() ? getConversationMessages(supportsMarkup) : m_text;
--
--    if (supportsMarkup) {
--        ticker = ticker.toHtmlEscaped();
--        title = title.toHtmlEscaped();
--        if (!isConversation()) {
--            // getConversationMessages() already produces escaped text for conversations
--            text = text.toHtmlEscaped();
--        }
--    }
--
--    if (NotificationServerInfo::instance().supportedHints().testFlag(NotificationServerInfo::X_KDE_DISPLAY_APPNAME)) {
--        m_notification->setTitle(m_title);
--        m_notification->setText(text);
--        m_notification->setHint(QStringLiteral("x-kde-display-appname"), m_appName);
--    } else {
--        m_notification->setTitle(m_appName);
--
--        if (title.isEmpty() && text.isEmpty()) {
--            m_notification->setText(ticker);
--        } else if (m_appName == m_title || title.isEmpty()) {
--            m_notification->setText(text);
--        } else if (text.isEmpty()) {
--            m_notification->setText(title);
--        } else {
--            m_notification->setText(title + QStringLiteral(": ") + text);
--        }
--    }
--
--    m_notification->setHint(QStringLiteral("x-kde-origin-name"), m_device->name());
--    // Mark this notification so sendnotifications can filter it out and not echo it back to the device
-+    // Keep message contents and reply fields in the active notification object only.
-+    m_notification->setTitle(i18n("Phone notification"));
-+    m_notification->setText(i18n("Open Dmon Plus to view it."));
+@@ -115,32 +115,8 @@ void Notification::createKNotification(const NetworkPacket &np)
+     m_notification->setHint(QStringLiteral("x-kde-origin-name"), m_device->name());
+     // Mark this notification so sendnotifications can filter it out and not echo it back to the device
      m_notification->setHint(QStringLiteral("x-kdeconnect-source-device"), m_device->name());
 -
 -    if (!m_requestReplyId.isEmpty()) {
@@ -504,7 +465,7 @@ index f6843f5..baa8c1e 100644
  
      m_notification->setPixmap({});
      if (!m_hasIcon) {
-@@ -238,6 +182,7 @@ void Notification::parseNetworkPacket(const NetworkPacket &np)
+@@ -238,6 +214,7 @@ void Notification::parseNetworkPacket(const NetworkPacket &np)
  {
      m_internalId = np.get<QString>(QStringLiteral("id"));
      m_appName = np.get<QString>(QStringLiteral("appName"));
