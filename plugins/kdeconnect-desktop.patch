@@ -431,7 +431,36 @@ diff --git a/plugins/notifications/notification.cpp b/plugins/notifications/noti
 index f6843f5..baa8c1e 100644
 --- a/plugins/notifications/notification.cpp
 +++ b/plugins/notifications/notification.cpp
-@@ -115,32 +115,8 @@ void Notification::createKNotification(const NetworkPacket &np)
+@@ -9,6 +9,8 @@
+ #include <KLocalizedString>
+ #include <KNotification>
+ #include <KNotificationReplyAction>
++#include <QDateTime>
++#include <QHash>
+ #include <QFile>
+ #include <QIcon>
+ #include <QJsonArray>
+@@ -57,9 +59,19 @@ void Notification::dismiss()
+ void Notification::show()
+ {
+     m_ready = true;
+     Q_EMIT ready();
+     if (!m_silent && m_notification) {
++        static QHash<QString, qint64> recentPopups;
++        const qint64 now = QDateTime::currentMSecsSinceEpoch();
++        const QString key = m_notification->title() + QLatin1Char('\0') + m_notification->text();
++        if (recentPopups.contains(key) && now - recentPopups.value(key) < 15000) {
++            return;
++        }
++        if (recentPopups.size() > 200) {
++            recentPopups.clear();
++        }
++        recentPopups.insert(key, now);
+         m_notification->sendEvent();
+     }
+ }
+ 
+@@ -115,32 +127,8 @@ void Notification::createKNotification(const NetworkPacket &np)
      m_notification->setHint(QStringLiteral("x-kde-origin-name"), m_device->name());
      // Mark this notification so sendnotifications can filter it out and not echo it back to the device
      m_notification->setHint(QStringLiteral("x-kdeconnect-source-device"), m_device->name());
@@ -465,7 +494,7 @@ index f6843f5..baa8c1e 100644
  
      m_notification->setPixmap({});
      if (!m_hasIcon) {
-@@ -238,6 +214,7 @@ void Notification::parseNetworkPacket(const NetworkPacket &np)
+@@ -238,6 +226,7 @@ void Notification::parseNetworkPacket(const NetworkPacket &np)
  {
      m_internalId = np.get<QString>(QStringLiteral("id"));
      m_appName = np.get<QString>(QStringLiteral("appName"));
