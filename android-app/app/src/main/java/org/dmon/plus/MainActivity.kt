@@ -117,6 +117,13 @@ class MainActivity : ComponentActivity() {
         (application as DmonPlusApp).engine.refreshMediaAccess()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            (application as DmonPlusApp).engine.syncClipboardIfChanged()
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShareIntent(intent)

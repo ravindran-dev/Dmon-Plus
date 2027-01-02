@@ -19,8 +19,8 @@ android {
         applicationId = "org.dmon.plus"
         minSdk = 26
         targetSdk = 37
-        versionCode = 54
-        versionName = "0.5.4"
+        versionCode = 55
+        versionName = "0.5.5"
     }
 
     buildTypes {

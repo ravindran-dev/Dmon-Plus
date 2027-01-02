@@ -136,22 +136,13 @@ class DmonEngine(private val context: Context) {
     private var clipboardListenerRegistered = false
     @Volatile
     private var lastClipboardText: String = ""
+    @Volatile
+    private var lastClipboardUpdatedAtMs: Long = 0L
     private val clipboardManager by lazy {
         context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     }
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
-        val text = runCatching {
-            clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-        }.getOrNull() ?: return@OnPrimaryClipChangedListener
-        if (text.isEmpty() || text == lastClipboardText) return@OnPrimaryClipChangedListener
-        if (!isPluginEnabled("clipboard")) return@OnPrimaryClipChangedListener
-        lastClipboardText = text
-        for (conn in connections.values) {
-            if (trustStore.isTrusted(conn.peerIdentity.deviceId)) {
-                conn.send(Packet(Packet.TYPE_CLIPBOARD, JSONObject().put("content", text)))
-                recordClipboard(text, "sent", conn.peerIdentity.deviceName)
-            }
-        }
+        syncClipboardIfChanged()
     }
 
     private val _state = MutableStateFlow(
@@ -468,8 +459,26 @@ class DmonEngine(private val context: Context) {
         }
         if (conn.send(Packet(Packet.TYPE_CLIPBOARD, JSONObject().put("content", content)))) {
             lastClipboardText = content
+            lastClipboardUpdatedAtMs = System.currentTimeMillis()
             recordClipboard(content, "sent", conn.peerIdentity.deviceName)
             addEvent("Clipboard sent to ${conn.peerIdentity.deviceName}")
+        }
+    }
+
+    fun syncClipboardIfChanged() {
+        if (!isPluginEnabled("clipboard")) return
+        val text = runCatching {
+            clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull() ?: return
+        if (text.isEmpty() || text == lastClipboardText) return
+        lastClipboardText = text
+        lastClipboardUpdatedAtMs = System.currentTimeMillis()
+        for (conn in connections.values) {
+            if (trustStore.isTrusted(conn.peerIdentity.deviceId)) {
+                conn.send(Packet(Packet.TYPE_CLIPBOARD, JSONObject().put("content", text)))
+                recordClipboard(text, "sent", conn.peerIdentity.deviceName)
+                addEvent("Clipboard sent to ${conn.peerIdentity.deviceName}")
+            }
         }
     }
 
@@ -700,6 +709,14 @@ class DmonEngine(private val context: Context) {
             if (_state.value.followPcTheme) {
                 conn.send(Packet(Packet.TYPE_DMON_THEME))
             }
+            if (isPluginEnabled("clipboard") && lastClipboardText.isNotEmpty() && lastClipboardUpdatedAtMs > 0L) {
+                conn.send(
+                    Packet(
+                        Packet.TYPE_CLIPBOARD_CONNECT,
+                        JSONObject().put("content", lastClipboardText).put("timestamp", lastClipboardUpdatedAtMs),
+                    ),
+                )
+            }
         }
         if (existing == null || existing.isClosed) {
             addEvent("Connected to ${conn.peerIdentity.deviceName}")
@@ -760,11 +777,26 @@ class DmonEngine(private val context: Context) {
             Packet.TYPE_BATTERY_REQUEST -> sendBattery(conn)
 
             Packet.TYPE_CLIPBOARD -> {
+                if (!isPluginEnabled("clipboard")) return
                 val content = packet.stringOrNull("content") ?: return
                 lastClipboardText = content
+                lastClipboardUpdatedAtMs = System.currentTimeMillis()
                 clipboardManager.setPrimaryClip(ClipData.newPlainText("Dmon Plus", content))
                 recordClipboard(content, "received", conn.peerIdentity.deviceName)
                 addEvent("Clipboard updated from ${conn.peerIdentity.deviceName}")
+            }
+
+            Packet.TYPE_CLIPBOARD_CONNECT -> {
+                if (!isPluginEnabled("clipboard")) return
+                val ts = packet.body.optLong("timestamp", 0L)
+                if (ts <= 0L || ts < lastClipboardUpdatedAtMs) return
+                val content = packet.stringOrNull("content") ?: return
+                if (content.isEmpty() || content == lastClipboardText) return
+                lastClipboardText = content
+                lastClipboardUpdatedAtMs = ts
+                clipboardManager.setPrimaryClip(ClipData.newPlainText("Dmon Plus", content))
+                recordClipboard(content, "received", conn.peerIdentity.deviceName)
+                addEvent("Clipboard synced from ${conn.peerIdentity.deviceName}")
             }
 
             Packet.TYPE_SHARE_REQUEST -> {

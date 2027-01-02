@@ -47,6 +47,7 @@ data class Packet(
         const val TYPE_BATTERY = "kdeconnect.battery"
         const val TYPE_BATTERY_REQUEST = "kdeconnect.battery.request"
         const val TYPE_CLIPBOARD = "kdeconnect.clipboard"
+        const val TYPE_CLIPBOARD_CONNECT = "kdeconnect.clipboard.connect"
         const val TYPE_SHARE_REQUEST = "kdeconnect.share.request"
         const val TYPE_FIND_PHONE = "kdeconnect.findmyphone.request"
         const val TYPE_NOTIFICATION = "kdeconnect.notification"
